@@ -1,0 +1,21 @@
+{
+  "name": "abbas-colab-gpu",
+  "version": "1.0.0",
+  "description": "Abbas Colab GPU - Google Colab v1beta Integration & T4 Runtime Manager",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "services/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently \"npm run dev:api\" \"npm run dev:web\"",
+    "dev:api": "npm --workspace=@abbas-colab-gpu/api run dev",
+    "dev:web": "npm --workspace=@abbas-colab-gpu/web run dev",
+    "build": "npm --workspaces run build",
+    "test": "npm --workspace=@abbas-colab-gpu/api run test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

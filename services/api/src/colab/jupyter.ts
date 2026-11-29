@@ -1,0 +1,262 @@
+import axios from 'axios';
+import WebSocket from 'ws';
+import { v4 as uuidv4 } from 'uuid';
+import { ExecutionLog, GPUVerificationResult } from '@abbas-colab-gpu/shared';
+import { getAxiosProxyConfig } from '../utils/proxy-agent';
+
+export interface JupyterConnectionOptions {
+  url: string;
+  proxyToken: string;
+}
+
+export class JupyterExecutor {
+  private baseUrl: string;
+  private proxyToken: string;
+
+  constructor(options: JupyterConnectionOptions) {
+    // Normalise baseUrl, strip trailing slash
+    this.baseUrl = options.url.replace(/\/+$/, '');
+    this.proxyToken = options.proxyToken;
+  }
+
+  private get authHeaders() {
+    return {
+      'X-Colab-Runtime-Proxy-Token': this.proxyToken,
+      'Authorization': `Bearer ${this.proxyToken}`,
+      'Content-Type': 'application/json',
+    };
+  }
+
+  /**
+   * Creates a new Jupyter kernel or reuses an existing active kernel
+   */
+  async getOrCreateKernel(): Promise<string> {
+    try {
+      // 1. Try listing active kernels
+      const listRes = await axios.get(`${this.baseUrl}/api/kernels`, {
+        headers: this.authHeaders,
+        timeout: 10000,
+        ...getAxiosProxyConfig(),
+      });
+
+      if (Array.isArray(listRes.data) && listRes.data.length > 0) {
+        return listRes.data[0].id;
+      }
+
+      // 2. Create new kernel
+      const createRes = await axios.post(
+        `${this.baseUrl}/api/kernels`,
+        { name: 'python3' },
+        { headers: this.authHeaders, timeout: 15000, ...getAxiosProxyConfig() }
+      );
+
+      return createRes.data.id;
+    } catch (err: any) {
+      throw new Error(`Failed to initialize Jupyter kernel: ${err.message}`);
+    }
+  }
+
+  /**
+   * Executes Python code on the Jupyter kernel using WebSocket channels
+   */
+  async executeCode(
+    kernelId: string,
+    code: string,
+    onLog?: (log: ExecutionLog) => void
+  ): Promise<{
+    stdout: string;
+    stderr: string;
+    result: string | null;
+    logs: ExecutionLog[];
+    status: 'ok' | 'error' | 'timeout';
+  }> {
+    const wsUrl = this.baseUrl.replace(/^http/, 'ws') + `/api/kernels/${kernelId}/channels`;
+    const logs: ExecutionLog[] = [];
+    let stdout = '';
+    let stderr = '';
+    let result: string | null = null;
+    let executionStatus: 'ok' | 'error' | 'timeout' = 'ok';
+
+    const appendLog = (type: ExecutionLog['type'], text: string) => {
+      const entry: ExecutionLog = {
+        type,
+        text,
+        timestamp: new Date().toISOString(),
+      };
+      logs.push(entry);
+      if (onLog) onLog(entry);
+    };
+
+    return new Promise((resolve, reject) => {
+      const msgId = uuidv4();
+      const sessionMsgId = uuidv4();
+
+      const ws = new WebSocket(wsUrl, {
+        headers: {
+          'X-Colab-Runtime-Proxy-Token': this.proxyToken,
+        },
+      });
+
+      const timeout = setTimeout(() => {
+        try {
+          ws.close();
+        } catch {}
+        appendLog('error', 'Execution timed out after 60 seconds');
+        resolve({
+          stdout,
+          stderr,
+          result,
+          logs,
+          status: 'timeout',
+        });
+      }, 60000);
+
+      ws.on('open', () => {
+        appendLog('status', 'Jupyter WebSocket channel connected.');
+        const executeMsg = {
+          header: {
+            msg_id: msgId,
+            username: 'colab_user',
+            session: sessionMsgId,
+            msg_type: 'execute_request',
+            version: '5.3',
+          },
+          parent_header: {},
+          metadata: {},
+          content: {
+            code,
+            silent: false,
+            store_history: true,
+            user_expressions: {},
+            allow_stdin: false,
+            stop_on_error: true,
+          },
+          channel: 'shell',
+        };
+        ws.send(JSON.stringify(executeMsg));
+      });
+
+      ws.on('message', (data: Buffer | string) => {
+        try {
+          const msg = JSON.parse(data.toString());
+          const msgType = msg.msg_type || msg.header?.msg_type;
+
+          if (msgType === 'stream') {
+            const text = msg.content?.text || '';
+            if (msg.content?.name === 'stdout') {
+              stdout += text;
+              appendLog('stdout', text);
+            } else if (msg.content?.name === 'stderr') {
+              stderr += text;
+              appendLog('stderr', text);
+            }
+          } else if (msgType === 'execute_result' || msgType === 'display_data') {
+            const dataObj = msg.content?.data;
+            const plainText = dataObj?.['text/plain'] || JSON.stringify(dataObj);
+            result = plainText;
+            appendLog('result', plainText);
+          } else if (msgType === 'error') {
+            executionStatus = 'error';
+            const ename = msg.content?.ename || 'Error';
+            const evalue = msg.content?.evalue || '';
+            const traceback = (msg.content?.traceback || []).join('\n');
+            const errText = `${ename}: ${evalue}\n${traceback}`;
+            stderr += errText;
+            appendLog('error', errText);
+          } else if (msgType === 'status') {
+            const executionState = msg.content?.execution_state;
+            if (
+              executionState === 'idle' &&
+              msg.parent_header?.msg_id === msgId
+            ) {
+              clearTimeout(timeout);
+              ws.close();
+              resolve({
+                stdout,
+                stderr,
+                result,
+                logs,
+                status: executionStatus,
+              });
+            }
+          }
+        } catch (e: any) {
+          appendLog('error', `Failed to parse message: ${e.message}`);
+        }
+      });
+
+      ws.on('error', (err) => {
+        clearTimeout(timeout);
+        appendLog('error', `WebSocket error: ${err.message}`);
+        reject(err);
+      });
+
+      ws.on('close', () => {
+        clearTimeout(timeout);
+        resolve({
+          stdout,
+          stderr,
+          result,
+          logs,
+          status: executionStatus,
+        });
+      });
+    });
+  }
+
+  /**
+   * Run the official T4 GPU verification script
+   */
+  async verifyGPU(): Promise<GPUVerificationResult> {
+    const pythonCode = `import torch
+import subprocess
+import json
+
+result = {
+  "cuda_available": torch.cuda.is_available(),
+  "gpu_name": None,
+  "gpu_memory_gb": None
+}
+
+if torch.cuda.is_available():
+  result["gpu_name"] = torch.cuda.get_device_name(0)
+  result["gpu_memory_gb"] = round(
+    torch.cuda.get_device_properties(0).total_memory / 1024**3, 2
+  )
+
+print(json.dumps(result, indent=2))
+assert result["cuda_available"], "CUDA is unavailable"
+assert "T4" in result["gpu_name"], "Expected NVIDIA T4"
+`;
+
+    const kernelId = await this.getOrCreateKernel();
+    const execution = await this.executeCode(kernelId, pythonCode);
+
+    let parsedResult: any = null;
+    try {
+      // Find JSON block in stdout
+      const jsonMatch = execution.stdout.match(/\{[\s\S]*"cuda_available"[\s\S]*\}/);
+      if (jsonMatch) {
+        parsedResult = JSON.parse(jsonMatch[0]);
+      }
+    } catch {}
+
+    const cudaAvailable = Boolean(parsedResult?.cuda_available);
+    const gpuName = parsedResult?.gpu_name || null;
+    const gpuMemoryGb = parsedResult?.gpu_memory_gb || null;
+    const verified =
+      cudaAvailable &&
+      typeof gpuName === 'string' &&
+      gpuName.toUpperCase().includes('T4') &&
+      execution.status === 'ok';
+
+    return {
+      cuda_available: cudaAvailable,
+      gpu_name: gpuName,
+      gpu_memory_gb: gpuMemoryGb,
+      raw_output: execution.stdout + (execution.stderr ? `\n[STDERR]: ${execution.stderr}` : ''),
+      error: execution.status !== 'ok' ? (execution.stderr || 'GPU verification assertion failed') : undefined,
+      verified,
+    };
+  }
+}

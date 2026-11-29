@@ -1,0 +1,340 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import {
+  AuthStatusResponse,
+  ColabRuntime,
+  ColabRuntimeSpecsResponse,
+  GPUVerificationResult,
+} from '@abbas-colab-gpu/shared';
+import {
+  fetchAuthStatus,
+  startGoogleAuth,
+  logout,
+  fetchSpecs,
+  fetchColabStatus,
+  createRuntime,
+  pollOperationOrRuntime,
+  deleteRuntime,
+  testGpu,
+} from './api';
+import { Header } from './components/Header';
+import { StatusCards } from './components/StatusCards';
+import { GpuControl } from './components/GpuControl';
+import { SpecsViewer } from './components/SpecsViewer';
+import { ExecutionConsole } from './components/ExecutionConsole';
+
+export const App: React.FC = () => {
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse>({
+    authenticated: false,
+    hasColabScope: false,
+  });
+  const [specsData, setSpecsData] = useState<ColabRuntimeSpecsResponse | null>(null);
+  const [activeRuntime, setActiveRuntime] = useState<ColabRuntime | null>(null);
+  const [runtimesCount, setRuntimesCount] = useState<number>(0);
+  const [logs, setLogs] = useState<string[]>([]);
+  const [gpuResult, setGpuResult] = useState<GPUVerificationResult | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Loading states
+  const [isLoadingAuth, setIsLoadingAuth] = useState(false);
+  const [isCheckingSpecs, setIsCheckingSpecs] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
+  const [creationProgress, setCreationProgress] = useState<string | undefined>();
+  const [isTesting, setIsTesting] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  const appendLog = (msg: string) => {
+    const timestamp = new Date().toLocaleTimeString('ar-EG');
+    setLogs((prev) => [...prev, `[${timestamp}] ${msg}`]);
+  };
+
+  // Initial authentication check & OAuth callback handling
+  const refreshAuth = useCallback(async () => {
+    try {
+      setIsLoadingAuth(true);
+      const status = await fetchAuthStatus();
+      setAuthStatus(status);
+
+      if (status.authenticated) {
+        appendLog(`تم التحقق من الحساب: ${status.user?.email || 'مجهول'}`);
+        // Fetch colab status
+        try {
+          const cStatus = await fetchColabStatus();
+          setActiveRuntime(cStatus.activeRuntime);
+          setRuntimesCount(cStatus.runtimesCount);
+        } catch {}
+      }
+    } catch (e: any) {
+      console.warn('Auth status check error:', e);
+    } finally {
+      setIsLoadingAuth(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    // Check url search params for OAuth redirect feedback
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get('auth_success')) {
+      appendLog('تمت المصادقة بنجاح مع Google OAuth 2.0 (PKCE)!');
+      window.history.replaceState({}, document.title, window.location.pathname);
+    } else if (urlParams.get('auth_error')) {
+      const errReason = urlParams.get('error_description') || urlParams.get('auth_error');
+      setError(`خطأ أثناء المصادقة مع Google: ${errReason}`);
+      appendLog(`[خطأ مصادقة]: ${errReason}`);
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+
+    refreshAuth();
+  }, [refreshAuth]);
+
+  // Handle Google Login
+  const handleLogin = async () => {
+    try {
+      setError(null);
+      appendLog('جاري بدء تدفق Google OAuth 2.0 PKCE...');
+      const { url } = await startGoogleAuth();
+      window.location.href = url;
+    } catch (e: any) {
+      setError(e.message);
+      appendLog(`[خطأ]: ${e.message}`);
+    }
+  };
+
+  // Handle Logout
+  const handleLogout = async () => {
+    try {
+      await logout();
+      setAuthStatus({ authenticated: false, hasColabScope: false });
+      setSpecsData(null);
+      setActiveRuntime(null);
+      setGpuResult(null);
+      appendLog('تم تسجيل الخروج وإلغاء الجلسة.');
+    } catch (e: any) {
+      setError(e.message);
+    }
+  };
+
+  // Handle Check Specs
+  const handleCheckSpecs = async () => {
+    try {
+      setError(null);
+      setIsCheckingSpecs(true);
+      appendLog('جاري إرسال طلب GET https://colaboratory.googleapis.com/v1beta/runtimespecs...');
+      const data = await fetchSpecs();
+      setSpecsData(data);
+      appendLog(
+        `تم استلام مواصفات Colab بنجاح (${data.specs.length} مواصفة). هل T4 مؤهل؟ ${
+          data.t4Eligible ? 'نعم (متاح ومؤهل)' : 'لا (غير مؤهل حالياً)'
+        }`
+      );
+      if (!data.t4Eligible) {
+        const gpuSpecs = data.specs.filter(
+          (s) =>
+            s.variant?.toUpperCase().includes('GPU') ||
+            s.accelerator?.toUpperCase().includes('T4') ||
+            s.name?.toLowerCase().includes('t4')
+        );
+        if (gpuSpecs.length > 0) {
+          appendLog(`[تفاصيل مواصفات GPU / T4 المستلمة]:\n${JSON.stringify(gpuSpecs, null, 2)}`);
+        } else {
+          appendLog(`[الاستجابة الخام (Raw) من Google]:\n${JSON.stringify(data.raw || data.specs, null, 2)}`);
+        }
+      }
+    } catch (e: any) {
+      setError(e.message);
+      appendLog(`[خطأ في جلب المواصفات]: ${e.message}`);
+    } finally {
+      setIsCheckingSpecs(false);
+    }
+  };
+
+  // Handle Create Runtime
+  const handleCreateRuntime = async () => {
+    try {
+      setError(null);
+      setIsCreating(true);
+      setCreationProgress('بدء طلب إنشاء بيئة T4 عبر Colab API...');
+      appendLog('جاري إرسال طلب POST /v1beta/runtimes لتخصيص بيئة عمل T4...');
+
+      const response = await createRuntime();
+      const op = response.operation as any;
+      appendLog(`تم إنشاء العملية بنجاح: ${op.name}`);
+      appendLog(`[تفاصيل العملية]: ${JSON.stringify(op)}`);
+
+      // If Google already returned done=true immediately
+      if (op.done) {
+        if (op.error) {
+          throw new Error(
+            `Google Colab فشل في إعداد البيئة: ${op.error.message || JSON.stringify(op.error)}`
+          );
+        }
+        const runtimeName = op.response?.name;
+        if (runtimeName) {
+          setCreationProgress('جلب معلومات اتصال Jupyter...');
+          const runtimeRes = await pollOperationOrRuntime(runtimeName);
+          if (runtimeRes.type === 'runtime') {
+            setActiveRuntime(runtimeRes.data);
+            appendLog(`بيئة العمل جاهزة ومتصلة: ${runtimeRes.data.name}`);
+            return;
+          }
+        }
+      }
+
+      // Poll operation
+      const operationName = op.name;
+      let done = false;
+      let attempts = 0;
+      const maxAttempts = 40; // up to ~2 minutes
+
+      while (!done && attempts < maxAttempts) {
+        attempts++;
+        setCreationProgress(`في انتظار اكتمال تهيئة بيئة العمل من Google... (المحاولة ${attempts})`);
+        appendLog(`فحص حالة العملية (LRO Poll): ${operationName}...`);
+
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+        const pollResult = await pollOperationOrRuntime(operationName);
+
+        if (pollResult.type === 'runtime') {
+          done = true;
+          setActiveRuntime(pollResult.data);
+          appendLog(`بيئة العمل جاهزة ومتصلة: ${pollResult.data.name}`);
+          break;
+        }
+
+        if (pollResult.type === 'operation') {
+          if (pollResult.data.done) {
+            done = true;
+            if (pollResult.data.error) {
+              throw new Error(
+                `Google Colab فشل في إعداد البيئة: ${pollResult.data.error.message || JSON.stringify(pollResult.data.error)}`
+              );
+            }
+            appendLog('اكتملت العملية بنجاح من طرف Google!');
+            const runtimeName = pollResult.data.response?.name;
+            if (runtimeName) {
+              setCreationProgress('جلب معلومات اتصال Jupyter...');
+              const runtimeRes = await pollOperationOrRuntime(runtimeName);
+              if (runtimeRes.type === 'runtime') {
+                setActiveRuntime(runtimeRes.data);
+                appendLog(`بيئة العمل جاهزة ومتصلة: ${runtimeRes.data.name}`);
+              }
+            }
+            break;
+          }
+        }
+      }
+
+      if (!done) {
+        throw new Error('انتهت مهلة انتظار تهيئة البيئة (Timeout). يرجى إعادة المحاولة.');
+      }
+    } catch (e: any) {
+      setError(e.message);
+      appendLog(`[خطأ إنشاء البيئة]: ${e.message}`);
+    } finally {
+      setIsCreating(false);
+      setCreationProgress(undefined);
+    }
+  };
+
+  // Handle Real GPU Test
+  const handleTestGpu = async () => {
+    try {
+      setError(null);
+      setIsTesting(true);
+      setGpuResult(null);
+      appendLog('بدء تشغيل اختبار CUDA على بيئة Colab الفعلية عبر Jupyter WebSocket...');
+      appendLog('تنفيذ كود التحقق من PyTorch و Tesla T4...');
+
+      const res = await testGpu(activeRuntime?.name);
+      setGpuResult(res.result);
+
+      if (res.result.raw_output) {
+        appendLog(`[مخرجات Python]:\n${res.result.raw_output}`);
+      }
+
+      if (res.result.verified) {
+        appendLog(`[نجاح تام]: تم تأكيد عمل بطاقة ${res.result.gpu_name} بذاكرة ${res.result.gpu_memory_gb} GB!`);
+      } else {
+        appendLog(`[فشل]: لم يتم التحقق بنجاح: ${res.result.error || 'معايير T4 غير مستوفاة'}`);
+      }
+    } catch (e: any) {
+      setError(e.message);
+      appendLog(`[خطأ أثناء اختبار GPU]: ${e.message}`);
+    } finally {
+      setIsTesting(false);
+    }
+  };
+
+  // Handle Delete Runtime
+  const handleDeleteRuntime = async () => {
+    if (!activeRuntime?.name) return;
+    try {
+      setError(null);
+      setIsDeleting(true);
+      appendLog(`جاري إنهاء بيئة العمل وحذفها: ${activeRuntime.name}...`);
+      await deleteRuntime(activeRuntime.name);
+      setActiveRuntime(null);
+      setGpuResult(null);
+      appendLog('تم إنهاء وحذف بيئة العمل من Google Colab بنجاح.');
+    } catch (e: any) {
+      setError(e.message);
+      appendLog(`[خطأ حذف البيئة]: ${e.message}`);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-slate-950 flex flex-col text-slate-100">
+      {/* Header */}
+      <Header
+        user={authStatus.user}
+        authenticated={authStatus.authenticated}
+        hasColabScope={authStatus.hasColabScope}
+        onLogin={handleLogin}
+        onLogout={handleLogout}
+        isLoading={isLoadingAuth}
+      />
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-7xl w-full mx-auto p-6 space-y-6">
+        {/* Status Overview Cards */}
+        <StatusCards
+          authenticated={authStatus.authenticated}
+          hasColabScope={authStatus.hasColabScope}
+          t4Eligible={specsData?.t4Eligible ?? false}
+          activeRuntime={activeRuntime}
+          runtimesCount={runtimesCount}
+        />
+
+        {/* GPU Controls */}
+        <GpuControl
+          authenticated={authStatus.authenticated}
+          t4Eligible={specsData?.t4Eligible ?? false}
+          isCheckingSpecs={isCheckingSpecs}
+          isCreating={isCreating}
+          isTesting={isTesting}
+          isDeleting={isDeleting}
+          activeRuntime={activeRuntime}
+          onCheckSpecs={handleCheckSpecs}
+          onCreateRuntime={handleCreateRuntime}
+          onTestGpu={handleTestGpu}
+          onDeleteRuntime={handleDeleteRuntime}
+          creationProgress={creationProgress}
+        />
+
+        {/* Live Terminal & Execution Console */}
+        <ExecutionConsole logs={logs} gpuResult={gpuResult} error={error} />
+
+        {/* Official Specs Table */}
+        <SpecsViewer specsData={specsData} />
+      </main>
+
+      {/* Footer */}
+      <footer className="border-t border-slate-900 py-4 text-center text-xs text-slate-500 font-mono">
+        Abbas Colab GPU — Google Colaboratory REST API v1beta & NVIDIA T4 Developer Platform
+      </footer>
+    </div>
+  );
+};
+
+export default App;
