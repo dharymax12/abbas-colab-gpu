@@ -22,12 +22,26 @@ async function getJupyterExecutor(req: Request): Promise<{ executor: JupyterExec
   const accessToken = await getValidAccessToken(sessionId);
   const client = new ColabClient(accessToken);
 
-  const runtimeName = session?.lastActiveRuntimeName;
-  if (!runtimeName) throw new Error('NO_ACTIVE_RUNTIME: يرجى تخصيص بيئة T4 أولاً.');
+  let runtimeName = session?.lastActiveRuntimeName;
+  let runtime = runtimeName ? await client.getRuntime(runtimeName).catch(() => null) : null;
 
-  const runtime = await client.getRuntime(runtimeName);
-  if (!runtime.connectionInfo?.url || !runtime.connectionInfo?.token) {
-    throw new Error('RUNTIME_NOT_READY: بيئة العمل غير جاهزة بعد. انتظر حتى تصبح RUNNING.');
+  // Fallback: if saved runtime is gone or not RUNNING, find an active RUNNING runtime
+  if (!runtime || runtime.state !== 'RUNNING' || !runtime.connectionInfo?.url) {
+    const runtimes = await client.listRuntimes().catch(() => []);
+    const active = runtimes.find((r) => r.state === 'RUNNING') || runtimes.find((r) => r.state !== 'TERMINATING' && r.state !== 'FAILED');
+    if (active) {
+      runtimeName = active.name;
+      runtime = active.connectionInfo?.url ? active : await client.getRuntime(active.name);
+      if (session) {
+        session.lastActiveRuntimeName = runtime.name;
+        saveSession(session);
+      }
+    }
+  }
+
+  if (!runtime) throw new Error('NO_ACTIVE_RUNTIME: يرجى تخصيص بيئة T4 أولاً.');
+  if (runtime.state !== 'RUNNING' || !runtime.connectionInfo?.url || !runtime.connectionInfo?.token) {
+    throw new Error(`RUNTIME_NOT_READY: حالة البيئة (${runtime.state}) غير جاهزة بعد. انتظر حتى تصبح RUNNING أو خصص بيئة جديدة.`);
   }
 
   const executor = new JupyterExecutor({

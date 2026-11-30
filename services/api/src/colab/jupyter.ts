@@ -29,31 +29,51 @@ export class JupyterExecutor {
 
   /**
    * Creates a new Jupyter kernel or reuses an existing active kernel
+   * Retries on transient 404/502/503/504 while Colab proxy finishes warming up.
    */
   async getOrCreateKernel(): Promise<string> {
-    try {
-      // 1. Try listing active kernels — allow up to 60 s for a cold Colab runtime
-      const listRes = await axios.get(`${this.baseUrl}/api/kernels`, {
-        headers: this.authHeaders,
-        timeout: 60000,
-        ...getAxiosProxyConfig(),
-      });
+    const maxAttempts = 4;
+    let lastErr: any;
 
-      if (Array.isArray(listRes.data) && listRes.data.length > 0) {
-        return listRes.data[0].id;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        // 1. Try listing active kernels — allow up to 60 s for a cold Colab runtime
+        const listRes = await axios.get(`${this.baseUrl}/api/kernels`, {
+          headers: this.authHeaders,
+          timeout: 60000,
+          ...getAxiosProxyConfig(),
+        });
+
+        if (Array.isArray(listRes.data) && listRes.data.length > 0) {
+          return listRes.data[0].id;
+        }
+
+        // 2. Create new kernel
+        const createRes = await axios.post(
+          `${this.baseUrl}/api/kernels`,
+          { name: 'python3' },
+          { headers: this.authHeaders, timeout: 60000, ...getAxiosProxyConfig() }
+        );
+
+        return createRes.data.id;
+      } catch (err: any) {
+        lastErr = err;
+        const status = err.response?.status;
+        const isTransient = status === 404 || status === 502 || status === 503 || status === 504;
+        console.warn(
+          `[JupyterExecutor] getOrCreateKernel attempt ${attempt}/${maxAttempts} failed (${status || err.code || err.message}) for ${this.baseUrl}/api/kernels`
+        );
+        if (!isTransient || attempt === maxAttempts) {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 3000));
       }
-
-      // 2. Create new kernel
-      const createRes = await axios.post(
-        `${this.baseUrl}/api/kernels`,
-        { name: 'python3' },
-        { headers: this.authHeaders, timeout: 60000, ...getAxiosProxyConfig() }
-      );
-
-      return createRes.data.id;
-    } catch (err: any) {
-      throw new Error(`Failed to initialize Jupyter kernel: ${err.message}`);
     }
+
+    const status = lastErr?.response?.status;
+    throw new Error(
+      `Failed to initialize Jupyter kernel: ${lastErr?.message}${status === 404 ? ' (بيئة Colab غير متصلة أو انتهت صلاحيتها — جرب إنهاء البيئة وتخصيص بيئة جديدة)' : ''}`
+    );
   }
 
   /**
