@@ -21,6 +21,7 @@ import { StatusCards } from './components/StatusCards';
 import { GpuControl } from './components/GpuControl';
 import { SpecsViewer } from './components/SpecsViewer';
 import { ExecutionConsole } from './components/ExecutionConsole';
+import { VoiceStudio } from './components/VoiceStudio';
 
 export const App: React.FC = () => {
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse>({
@@ -324,6 +325,12 @@ export const App: React.FC = () => {
 
         {/* Live Terminal & Execution Console */}
         <ExecutionConsole logs={logs} gpuResult={gpuResult} error={error} />
+
+        {/* Voice Studio — RVC on T4 */}
+        <VoiceStudio
+          authenticated={authStatus.authenticated}
+          hasRuntime={Boolean(activeRuntime)}
+        />
 
         {/* Official Specs Table */}
         <SpecsViewer specsData={specsData} />

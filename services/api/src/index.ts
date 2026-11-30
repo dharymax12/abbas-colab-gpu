@@ -5,6 +5,7 @@ import { config } from './config';
 import { healthRouter } from './routes/health';
 import { authRouter } from './routes/auth';
 import { colabRouter } from './routes/colab';
+import { voiceRouter } from './voice/router';
 
 const app = express();
 app.set('trust proxy', 1);
@@ -30,6 +31,7 @@ app.use(cookieParser(config.sessionSecret));
 app.use('/api', healthRouter);
 app.use('/api/auth', authRouter);
 app.use('/api/colab', colabRouter);
+app.use('/api/voice', voiceRouter);
 
 // Global Error Handler
 app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {

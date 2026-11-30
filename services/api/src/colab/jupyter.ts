@@ -32,10 +32,10 @@ export class JupyterExecutor {
    */
   async getOrCreateKernel(): Promise<string> {
     try {
-      // 1. Try listing active kernels
+      // 1. Try listing active kernels — allow up to 60 s for a cold Colab runtime
       const listRes = await axios.get(`${this.baseUrl}/api/kernels`, {
         headers: this.authHeaders,
-        timeout: 10000,
+        timeout: 60000,
         ...getAxiosProxyConfig(),
       });
 
@@ -47,7 +47,7 @@ export class JupyterExecutor {
       const createRes = await axios.post(
         `${this.baseUrl}/api/kernels`,
         { name: 'python3' },
-        { headers: this.authHeaders, timeout: 15000, ...getAxiosProxyConfig() }
+        { headers: this.authHeaders, timeout: 60000, ...getAxiosProxyConfig() }
       );
 
       return createRes.data.id;
@@ -109,7 +109,7 @@ export class JupyterExecutor {
           logs,
           status: 'timeout',
         });
-      }, 60000);
+      }, 120000); // 2-minute execution timeout
 
       ws.on('open', () => {
         appendLog('status', 'Jupyter WebSocket channel connected.');
