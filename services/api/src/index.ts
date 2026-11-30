@@ -24,7 +24,7 @@ app.use(
     credentials: true,
   })
 );
-app.use(express.json());
+app.use(express.json({ limit: '60mb' }));
 app.use(cookieParser(config.sessionSecret));
 
 // Mount API routes
