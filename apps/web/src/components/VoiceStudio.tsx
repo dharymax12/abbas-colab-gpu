@@ -111,45 +111,98 @@ const SetupTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
 };
 
 // ─── Tab: Train ────────────────────────────────────────────────
-const TrainTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
+const TrainTab: React.FC<{ onLog: (m: string) => void; onTrained: () => Promise<void> }> = ({ onLog, onTrained }) => {
+  const [sourceMode, setSourceMode] = useState<'local' | 'drive'>('local');
   const [modelName, setModelName] = useState('');
   const [epochs, setEpochs] = useState(100);
   const [file, setFile] = useState<File | null>(null);
+  const [driveFolders, setDriveFolders] = useState<{ id: string; name: string }[]>([]);
+  const [driveFolderInput, setDriveFolderInput] = useState('');
+  const [loadingFolders, setLoadingFolders] = useState(false);
   const [phase, setPhase] = useState<'idle' | 'uploading' | 'preprocessing' | 'training' | 'done' | 'error'>('idle');
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
+  const fetchDriveFolders = async () => {
+    setLoadingFolders(true);
+    try {
+      const res = await apiGet('/drive/folders');
+      setDriveFolders(res.folders || []);
+    } catch (e: any) {
+      onLog(`⚠️ تعذر جلب مجلدات Drive: ${e.message}`);
+    } finally {
+      setLoadingFolders(false);
+    }
+  };
+
+  const handleModeSwitch = (mode: 'local' | 'drive') => {
+    setSourceMode(mode);
+    setError(null);
+    if (mode === 'drive' && driveFolders.length === 0) {
+      fetchDriveFolders();
+    }
+  };
+
   const handleTrain = async () => {
-    if (!modelName.trim()) return setError('أدخل اسم النموذج');
-    if (!file) return setError('اختر ملف صوتي للتدريب');
+    const cleanModelName = modelName.trim();
+    if (!cleanModelName) return setError('أدخل اسم النموذج');
+    if (sourceMode === 'local' && !file) return setError('اختر ملف صوتي للتدريب');
+    if (sourceMode === 'drive' && !driveFolderInput.trim()) return setError('اختر مجلداً أو أدخل مسار/رابط مجلد Google Drive');
     setError(null);
 
     try {
-      // 1. Upload
+      // 1. Prepare audio in Colab + Drive
       setPhase('uploading'); setProgress(10);
-      onLog(`📤 رفع ملف الصوت: ${file.name}`);
-      const b64 = await fileToBase64(file);
-      await apiPost('/voice/upload', { filename: file.name, base64: b64, purpose: 'train' });
-      onLog(`✅ تم رفع ${file.name} إلى Colab`);
+
+      if (sourceMode === 'local' && file) {
+        onLog(`📤 قراءة الملف المحلي: ${file.name}`);
+        const b64 = await fileToBase64(file);
+
+        // Save to Google Drive under abbas-colab-gpu/<modelName>/
+        onLog(`☁️ حفظ "${file.name}" في Google Drive داخل abbas-colab-gpu/${cleanModelName}…`);
+        try {
+          await apiPost('/drive/upload', {
+            filename: file.name,
+            base64: b64,
+            mimeType: file.type || 'audio/wav',
+            folderName: cleanModelName,
+          });
+          onLog(`✅ تم حفظ "${file.name}" في Google Drive/${cleanModelName}`);
+        } catch (driveErr: any) {
+          onLog(`⚠️ تعذر الحفظ في Google Drive (${driveErr.message}) — سيتم المتابعة في Colab`);
+        }
+
+        // Upload to Colab
+        await apiPost('/voice/upload', { filename: file.name, base64: b64, purpose: 'train' });
+        onLog(`✅ تم رفع ${file.name} إلى Colab`);
+      } else {
+        onLog(`☁️ جاري سحب الملفات الصوتية من مجلد Drive "${driveFolderInput.trim()}" إلى Colab…`);
+        const loadRes = await apiPost('/drive/load-folder-to-colab', {
+          folderIdOrPath: driveFolderInput.trim(),
+          clearDataset: true,
+        });
+        onLog(`✅ تم تحميل ${loadRes.loadedCount} ملف صوتي من Google Drive إلى Colab`);
+      }
 
       // 2. Preprocess
       setPhase('preprocessing'); setProgress(25);
       onLog('🔧 معالجة الصوت وتقطيعه إلى شرائح…');
-      const ppRes = await apiPost('/voice/preprocess', { modelName: modelName.trim() });
+      const ppRes = await apiPost('/voice/preprocess', { modelName: cleanModelName });
       onLog(`✅ تم تقطيع الصوت: ${ppRes.details?.slices || '?'} شريحة`);
 
       // 3. Train
       setPhase('training'); setProgress(30);
-      onLog(`🚀 بدء تدريب نموذج "${modelName}" على T4 GPU…`);
+      onLog(`🚀 بدء تدريب نموذج "${cleanModelName}" على T4 GPU…`);
       const trainRes = await apiPost('/voice/train', {
-        modelName: modelName.trim(), epochs, batchSize: 8
+        modelName: cleanModelName, epochs, batchSize: 8
       });
 
       if (trainRes.success) {
         setPhase('done'); setProgress(100);
         const loss = trainRes.finalStatus?.final_loss;
-        onLog(`✅ اكتمل التدريب! النموذج: ${modelName}.pth | الخسارة النهائية: ${loss}`);
+        onLog(`✅ اكتمل التدريب! النموذج: ${cleanModelName}.pth | الخسارة النهائية: ${loss}`);
+        await onTrained();
       } else {
         throw new Error(trainRes.stderr || 'فشل التدريب');
       }
@@ -162,9 +215,40 @@ const TrainTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
 
   return (
     <div className="space-y-4">
+      {/* Training Source Toggle */}
+      <div>
+        <label className="block text-xs text-slate-400 mb-2">مصدر الصوت للتدريب</label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('local')}
+            className={`flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
+              sourceMode === 'local'
+                ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300'
+                : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Upload className="w-4 h-4" />
+            رفع ملف محلي (يُحفظ في Drive باسم النموذج)
+          </button>
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('drive')}
+            className={`flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
+              sourceMode === 'drive'
+                ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300'
+                : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
+            }`}
+          >
+            <FolderOpen className="w-4 h-4" />
+            التدريب من مجلد في Google Drive
+          </button>
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
-          <label className="block text-xs text-slate-400 mb-1">اسم النموذج</label>
+          <label className="block text-xs text-slate-400 mb-1">اسم النموذج (سيُستخدم أيضاً كاسم مجلد في Drive)</label>
           <input
             value={modelName} onChange={e => setModelName(e.target.value)}
             placeholder="مثال: صوت_أحمد"
@@ -181,19 +265,61 @@ const TrainTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
         </div>
       </div>
 
-      <div>
-        <label className="block text-xs text-slate-400 mb-1">ملف الصوت للتدريب (WAV / MP3 / M4A — 10 ثوانٍ حتى 10 دقائق)</label>
-        <div
-          onClick={() => fileRef.current?.click()}
-          className="border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-xl p-6 text-center cursor-pointer transition-colors"
-        >
-          <Upload className="w-6 h-6 text-slate-500 mx-auto mb-2" />
-          <p className="text-sm text-slate-400">{file ? file.name : 'اضغط لاختيار ملف صوتي'}</p>
-          {file && <p className="text-xs text-slate-500 mt-1">{(file.size / 1024 / 1024).toFixed(1)} MB</p>}
+      {sourceMode === 'local' ? (
+        <div>
+          <label className="block text-xs text-slate-400 mb-1">ملف الصوت للتدريب (WAV / MP3 / M4A — 10 ثوانٍ حتى 10 دقائق)</label>
+          <div
+            onClick={() => fileRef.current?.click()}
+            className="border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-xl p-6 text-center cursor-pointer transition-colors"
+          >
+            <Upload className="w-6 h-6 text-slate-500 mx-auto mb-2" />
+            <p className="text-sm text-slate-400">{file ? file.name : 'اضغط لاختيار ملف صوتي'}</p>
+            {file && <p className="text-xs text-slate-500 mt-1">{(file.size / 1024 / 1024).toFixed(1)} MB</p>}
+          </div>
+          <input ref={fileRef} type="file" accept=".wav,.mp3,.m4a,.ogg,.flac" className="hidden"
+            onChange={e => setFile(e.target.files?.[0] || null)} />
         </div>
-        <input ref={fileRef} type="file" accept=".wav,.mp3,.m4a,.ogg,.flac" className="hidden"
-          onChange={e => setFile(e.target.files?.[0] || null)} />
-      </div>
+      ) : (
+        <div className="space-y-3 bg-slate-800/50 border border-slate-700 rounded-xl p-4">
+          <div className="flex items-center justify-between gap-2">
+            <label className="block text-xs text-slate-300">اختر مجلداً من <span className="font-mono text-indigo-300">abbas-colab-gpu</span> أو أدخل رابط/معرّف المجلد</label>
+            <button
+              type="button"
+              onClick={fetchDriveFolders}
+              disabled={loadingFolders}
+              className="text-xs text-indigo-400 hover:text-indigo-300 flex items-center gap-1 cursor-pointer"
+            >
+              {loadingFolders && <Loader2 className="w-3 h-3 animate-spin" />}
+              تحديث المجلدات
+            </button>
+          </div>
+          {driveFolders.length > 0 && (
+            <select
+              value={driveFolders.some(f => f.id === driveFolderInput) ? driveFolderInput : ''}
+              onChange={e => {
+                const f = driveFolders.find(item => item.id === e.target.value);
+                if (f) {
+                  setDriveFolderInput(f.id);
+                  if (!modelName.trim()) setModelName(f.name);
+                }
+              }}
+              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+            >
+              <option value="">— اختر مجلداً موجوداً داخل abbas-colab-gpu —</option>
+              {driveFolders.map(f => (
+                <option key={f.id} value={f.id}>{f.name}</option>
+              ))}
+            </select>
+          )}
+          <input
+            value={driveFolderInput}
+            onChange={e => setDriveFolderInput(e.target.value)}
+            placeholder="أو الصق رابط مجلد Google Drive أو اسمه أو معرّف المجلد (Folder ID)"
+            className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+            dir="ltr"
+          />
+        </div>
+      )}
 
       {/* Progress bar */}
       {phase !== 'idle' && phase !== 'error' && (
@@ -677,7 +803,7 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
       {/* Tab content */}
       <div className="p-5">
         {activeTab === 'setup' && <SetupTab onLog={appendLog} />}
-        {activeTab === 'train' && <TrainTab onLog={appendLog} />}
+        {activeTab === 'train' && <TrainTab onLog={appendLog} onTrained={refreshModels} />}
         {activeTab === 'infer' && <InferTab models={models} onLog={appendLog} />}
         {activeTab === 'models' && <ModelsTab models={models} onRefresh={refreshModels} onLog={appendLog} />}
         {activeTab === 'drive' && <DriveTab onLog={appendLog} onModelsChanged={refreshModels} />}

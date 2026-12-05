@@ -73,7 +73,7 @@ src_dir = Path('/content/rvc_dataset')
 out_dir = Path(f'/content/rvc_models/${modelName}/slices')
 out_dir.mkdir(parents=True, exist_ok=True)
 
-files = list(src_dir.glob('*.wav')) + list(src_dir.glob('*.mp3')) + list(src_dir.glob('*.m4a'))
+files = list(src_dir.glob('*.wav')) + list(src_dir.glob('*.mp3')) + list(src_dir.glob('*.m4a')) + list(src_dir.glob('*.ogg')) + list(src_dir.glob('*.flac'))
 print(f"Found {len(files)} audio file(s)")
 
 for f in files:

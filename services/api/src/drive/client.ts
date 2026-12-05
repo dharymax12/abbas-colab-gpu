@@ -71,6 +71,138 @@ export class DriveClient {
   }
 
   /**
+   * Finds or creates a subfolder inside `parentId` (defaults to `abbas-colab-gpu`).
+   */
+  async ensureSubfolder(folderName: string, parentId?: string): Promise<DriveFolderInfo> {
+    const parent = parentId ? { id: parentId } : await this.ensureAppFolder();
+    const safeName = folderName.replace(/'/g, "\\'");
+    const query = `mimeType = 'application/vnd.google-apps.folder' and name = '${safeName}' and '${parent.id}' in parents and trashed = false`;
+
+    const searchRes = await axios.get(`${DRIVE_API_BASE}/files`, {
+      headers: this.headers,
+      params: { q: query, fields: 'files(id, name, webViewLink)', pageSize: 1 },
+      ...getAxiosProxyConfig(),
+    });
+
+    const existing = searchRes.data?.files?.[0];
+    if (existing) {
+      return existing as DriveFolderInfo;
+    }
+
+    const createRes = await axios.post(
+      `${DRIVE_API_BASE}/files`,
+      {
+        name: folderName,
+        mimeType: 'application/vnd.google-apps.folder',
+        parents: [parent.id],
+      },
+      {
+        headers: { ...this.headers, 'Content-Type': 'application/json' },
+        params: { fields: 'id, name, webViewLink' },
+        ...getAxiosProxyConfig(),
+      }
+    );
+
+    return createRes.data as DriveFolderInfo;
+  }
+
+  /**
+   * Lists subfolders inside `abbas-colab-gpu` (or `parentId`).
+   */
+  async listSubfolders(parentId?: string): Promise<{ parent: DriveFolderInfo; folders: DriveFolderInfo[] }> {
+    const parent = parentId ? { id: parentId, name: parentId } : await this.ensureAppFolder();
+    const res = await axios.get(`${DRIVE_API_BASE}/files`, {
+      headers: this.headers,
+      params: {
+        q: `mimeType = 'application/vnd.google-apps.folder' and '${parent.id}' in parents and trashed = false`,
+        fields: 'files(id, name, webViewLink)',
+        orderBy: 'name',
+        pageSize: 100,
+      },
+      ...getAxiosProxyConfig(),
+    });
+
+    return {
+      parent,
+      folders: (res.data?.files || []) as DriveFolderInfo[],
+    };
+  }
+
+  /**
+   * Lists all non-trashed files inside any given folder ID.
+   */
+  async listFilesInFolder(folderId: string): Promise<DriveFileItem[]> {
+    const res = await axios.get(`${DRIVE_API_BASE}/files`, {
+      headers: this.headers,
+      params: {
+        q: `'${folderId}' in parents and trashed = false and mimeType != 'application/vnd.google-apps.folder'`,
+        fields: 'files(id, name, mimeType, size, modifiedTime, webViewLink)',
+        orderBy: 'modifiedTime desc',
+        pageSize: 100,
+      },
+      ...getAxiosProxyConfig(),
+    });
+
+    return (res.data?.files || []) as DriveFileItem[];
+  }
+
+  /**
+   * Resolves a Drive folder URL, folder ID, or folder name (inside `abbas-colab-gpu` or Drive) to a folder ID.
+   */
+  async resolveFolderId(folderIdOrPath: string): Promise<string> {
+    const trimmed = folderIdOrPath.trim();
+    // 1. Google Drive URL: https://drive.google.com/drive/folders/<ID>...
+    const urlMatch = trimmed.match(/\/folders\/([a-zA-Z0-9_-]+)/);
+    if (urlMatch) return urlMatch[1];
+
+    // 2. Check if it's a subfolder name inside abbas-colab-gpu
+    const appFolder = await this.ensureAppFolder();
+    const safeName = trimmed.replace(/'/g, "\\'");
+    const inAppRes = await axios.get(`${DRIVE_API_BASE}/files`, {
+      headers: this.headers,
+      params: {
+        q: `mimeType = 'application/vnd.google-apps.folder' and name = '${safeName}' and '${appFolder.id}' in parents and trashed = false`,
+        fields: 'files(id, name)',
+        pageSize: 1,
+      },
+      ...getAxiosProxyConfig(),
+    });
+    if (inAppRes.data?.files?.[0]?.id) {
+      return inAppRes.data.files[0].id;
+    }
+
+    // 3. If it looks like a Drive ID (no spaces/slashes, >= 15 chars), verify it exists
+    if (/^[a-zA-Z0-9_-]{15,}$/.test(trimmed)) {
+      try {
+        const meta = await axios.get(`${DRIVE_API_BASE}/files/${encodeURIComponent(trimmed)}`, {
+          headers: this.headers,
+          params: { fields: 'id, mimeType' },
+          ...getAxiosProxyConfig(),
+        });
+        if (meta.data?.id) return meta.data.id;
+      } catch {
+        // fall through to name search
+      }
+    }
+
+    // 4. Search anywhere in user's Drive by folder name
+    const globalRes = await axios.get(`${DRIVE_API_BASE}/files`, {
+      headers: this.headers,
+      params: {
+        q: `mimeType = 'application/vnd.google-apps.folder' and name = '${safeName}' and trashed = false`,
+        fields: 'files(id, name)',
+        pageSize: 1,
+      },
+      ...getAxiosProxyConfig(),
+    });
+    if (globalRes.data?.files?.[0]?.id) {
+      return globalRes.data.files[0].id;
+    }
+
+    throw new Error(`لم يتم العثور على المجلد "${trimmed}" في Google Drive`);
+  }
+
+  /**
    * Lists all non-trashed files inside the `abbas-colab-gpu` folder.
    */
   async listAppFiles(): Promise<{ folder: DriveFolderInfo; files: DriveFileItem[] }> {
@@ -93,21 +225,24 @@ export class DriveClient {
   }
 
   /**
-   * Uploads a file (from base64) into the `abbas-colab-gpu` folder.
+   * Uploads a file (from base64) into `abbas-colab-gpu` (or into a named subfolder inside it).
    */
   async uploadFileToAppFolder(
     filename: string,
     base64Data: string,
-    mimeType = 'application/octet-stream'
+    mimeType = 'application/octet-stream',
+    subfolderName?: string
   ): Promise<DriveFileItem> {
-    const folder = await this.ensureAppFolder();
+    const targetFolder = subfolderName
+      ? await this.ensureSubfolder(subfolderName)
+      : await this.ensureAppFolder();
     const cleanB64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
     const fileBuffer = Buffer.from(cleanB64, 'base64');
 
     const boundary = `abbas_colab_boundary_${Date.now()}`;
     const metadata = JSON.stringify({
       name: filename,
-      parents: [folder.id],
+      parents: [targetFolder.id],
     });
 
     const part1 = Buffer.from(

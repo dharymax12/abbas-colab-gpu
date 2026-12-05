@@ -60,19 +60,37 @@ driveRouter.get('/files', ensureSession, requireDriveAuth, async (req: Request, 
 });
 
 /**
+ * GET /api/drive/folders
+ * Lists subfolders inside `abbas-colab-gpu`.
+ */
+driveRouter.get('/folders', ensureSession, requireDriveAuth, async (req: Request, res: Response) => {
+  try {
+    const accessToken = await getValidAccessToken((req as any).sessionId);
+    const drive = new DriveClient(accessToken);
+    const data = await drive.listSubfolders();
+    res.json({ success: true, ...data });
+  } catch (err: any) {
+    res.status(err.response?.status || 500).json({
+      error: 'DRIVE_FOLDERS_FAILED',
+      message: err.response?.data?.error?.message || err.message,
+    });
+  }
+});
+
+/**
  * POST /api/drive/upload
- * Uploads a file directly to `abbas-colab-gpu` in Google Drive.
- * Body: { filename, base64, mimeType? }
+ * Uploads a file directly to `abbas-colab-gpu` (or `abbas-colab-gpu/<folderName>`) in Google Drive.
+ * Body: { filename, base64, mimeType?, folderName? }
  */
 driveRouter.post('/upload', ensureSession, requireDriveAuth, async (req: Request, res: Response) => {
   try {
-    const { filename, base64, mimeType } = req.body;
+    const { filename, base64, mimeType, folderName } = req.body;
     if (!filename || !base64) {
       return res.status(400).json({ error: 'MISSING_FIELDS', message: 'filename و base64 مطلوبان' });
     }
     const accessToken = await getValidAccessToken((req as any).sessionId);
     const drive = new DriveClient(accessToken);
-    const file = await drive.uploadFileToAppFolder(filename, base64, mimeType || 'audio/wav');
+    const file = await drive.uploadFileToAppFolder(filename, base64, mimeType || 'audio/wav', folderName);
     res.json({ success: true, file });
   } catch (err: any) {
     res.status(err.response?.status || 500).json({
@@ -84,7 +102,7 @@ driveRouter.post('/upload', ensureSession, requireDriveAuth, async (req: Request
 
 /**
  * POST /api/drive/save-model
- * Reads a trained .pth model from the active Colab runtime and saves it to `abbas-colab-gpu` in Google Drive.
+ * Reads a trained .pth model from the active Colab runtime and saves it to `abbas-colab-gpu/<modelName>/` in Google Drive.
  * Body: { modelName }
  */
 driveRouter.post('/save-model', ensureSession, requireDriveAuth, async (req: Request, res: Response) => {
@@ -118,11 +136,74 @@ else:
 
     const accessToken = await getValidAccessToken((req as any).sessionId);
     const drive = new DriveClient(accessToken);
-    const file = await drive.uploadFileToAppFolder(parsed.filename, parsed.base64, 'application/octet-stream');
+    const file = await drive.uploadFileToAppFolder(
+      parsed.filename,
+      parsed.base64,
+      'application/octet-stream',
+      String(modelName).trim()
+    );
     res.json({ success: true, file });
   } catch (err: any) {
     res.status(err.response?.status || 500).json({
       error: 'DRIVE_SAVE_MODEL_FAILED',
+      message: err.response?.data?.error?.message || err.message,
+    });
+  }
+});
+
+/**
+ * POST /api/drive/load-folder-to-colab
+ * Downloads all audio files from a Google Drive folder into `/content/rvc_dataset` in Colab for training.
+ * Body: { folderIdOrPath, clearDataset? }
+ */
+driveRouter.post('/load-folder-to-colab', ensureSession, requireDriveAuth, async (req: Request, res: Response) => {
+  try {
+    const { folderIdOrPath, clearDataset = true } = req.body;
+    if (!folderIdOrPath || !String(folderIdOrPath).trim()) {
+      return res.status(400).json({ error: 'MISSING_FOLDER', message: 'يرجى تحديد مجلد Google Drive أو مساره' });
+    }
+
+    const accessToken = await getValidAccessToken((req as any).sessionId);
+    const drive = new DriveClient(accessToken);
+    const folderId = await drive.resolveFolderId(String(folderIdOrPath));
+    const files = await drive.listFilesInFolder(folderId);
+
+    const audioExts = ['.wav', '.mp3', '.m4a', '.ogg', '.flac'];
+    const audioFiles = files.filter((f) => audioExts.some((ext) => f.name.toLowerCase().endsWith(ext)));
+
+    if (audioFiles.length === 0) {
+      return res.status(404).json({
+        error: 'NO_AUDIO_IN_FOLDER',
+        message: 'لا توجد ملفات صوتية (wav/mp3/m4a/ogg/flac) داخل المجلد المحدد في Google Drive',
+      });
+    }
+
+    const { executor, kernelId } = await getJupyterExecutor(req);
+
+    if (clearDataset) {
+      await executor.executeCode(
+        kernelId,
+        `import shutil, os\nshutil.rmtree('/content/rvc_dataset', ignore_errors=True)\nos.makedirs('/content/rvc_dataset', exist_ok=True)`
+      );
+    }
+
+    const loadedFiles: string[] = [];
+    for (const file of audioFiles) {
+      const downloaded = await drive.downloadFileBase64(file.id);
+      const script = buildUploadScript(downloaded.name, downloaded.base64, 'train');
+      await executor.executeCode(kernelId, script);
+      loadedFiles.push(downloaded.name);
+    }
+
+    res.json({
+      success: true,
+      folderId,
+      loadedCount: loadedFiles.length,
+      files: loadedFiles,
+    });
+  } catch (err: any) {
+    res.status(err.response?.status || 500).json({
+      error: 'DRIVE_LOAD_FOLDER_FAILED',
       message: err.response?.data?.error?.message || err.message,
     });
   }
