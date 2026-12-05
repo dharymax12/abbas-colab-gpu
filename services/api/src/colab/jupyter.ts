@@ -77,9 +77,37 @@ export class JupyterExecutor {
   }
 
   /**
-   * Executes Python code on the Jupyter kernel using WebSocket channels
+   * Executes Python code on the Jupyter kernel using WebSocket channels.
+   * Automatically recreates the kernel once if the WebSocket returns 404 (stale kernel).
    */
   async executeCode(
+    kernelId: string,
+    code: string,
+    onLog?: (log: ExecutionLog) => void
+  ): Promise<{
+    stdout: string;
+    stderr: string;
+    result: string | null;
+    logs: ExecutionLog[];
+    status: 'ok' | 'error' | 'timeout';
+  }> {
+    try {
+      return await this.executeCodeOnce(kernelId, code, onLog);
+    } catch (err: any) {
+      if (String(err?.message || '').includes('404')) {
+        console.warn(`[JupyterExecutor] Kernel ${kernelId} returned 404 on WebSocket, creating fresh kernel and retrying...`);
+        const createRes = await axios.post(
+          `${this.baseUrl}/api/kernels`,
+          { name: 'python3' },
+          { headers: this.authHeaders, timeout: 60000, ...getAxiosProxyConfig() }
+        );
+        return await this.executeCodeOnce(createRes.data.id, code, onLog);
+      }
+      throw err;
+    }
+  }
+
+  private async executeCodeOnce(
     kernelId: string,
     code: string,
     onLog?: (log: ExecutionLog) => void
@@ -114,6 +142,7 @@ export class JupyterExecutor {
       const ws = new WebSocket(wsUrl, {
         headers: {
           'X-Colab-Runtime-Proxy-Token': this.proxyToken,
+          'Authorization': `Bearer ${this.proxyToken}`,
         },
       });
 

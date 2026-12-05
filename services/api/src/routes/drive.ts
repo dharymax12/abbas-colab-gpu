@@ -178,6 +178,13 @@ driveRouter.post('/load-folder-to-colab', ensureSession, requireDriveAuth, async
       });
     }
 
+    // Download all audio files from Drive first (before opening/holding Jupyter kernel)
+    const downloadedFiles: { name: string; base64: string }[] = [];
+    for (const file of audioFiles) {
+      const downloaded = await drive.downloadFileBase64(file.id);
+      downloadedFiles.push({ name: downloaded.name, base64: downloaded.base64 });
+    }
+
     const { executor, kernelId } = await getJupyterExecutor(req);
 
     if (clearDataset) {
@@ -188,11 +195,10 @@ driveRouter.post('/load-folder-to-colab', ensureSession, requireDriveAuth, async
     }
 
     const loadedFiles: string[] = [];
-    for (const file of audioFiles) {
-      const downloaded = await drive.downloadFileBase64(file.id);
-      const script = buildUploadScript(downloaded.name, downloaded.base64, 'train');
+    for (const file of downloadedFiles) {
+      const script = buildUploadScript(file.name, file.base64, 'train');
       await executor.executeCode(kernelId, script);
-      loadedFiles.push(downloaded.name);
+      loadedFiles.push(file.name);
     }
 
     res.json({
