@@ -178,34 +178,45 @@ driveRouter.post('/load-folder-to-colab', ensureSession, requireDriveAuth, async
       });
     }
 
-    // Download all audio files from Drive first (before opening/holding Jupyter kernel)
-    const downloadedFiles: { name: string; base64: string }[] = [];
-    for (const file of audioFiles) {
-      const downloaded = await drive.downloadFileBase64(file.id);
-      downloadedFiles.push({ name: downloaded.name, base64: downloaded.base64 });
-    }
-
     const { executor, kernelId } = await getJupyterExecutor(req);
 
-    if (clearDataset) {
-      await executor.executeCode(
-        kernelId,
-        `import shutil, os\nshutil.rmtree('/content/rvc_dataset', ignore_errors=True)\nos.makedirs('/content/rvc_dataset', exist_ok=True)`
-      );
+    // Download audio files directly from Google Drive inside Colab (fast, avoids large WebSocket payloads)
+    const filesMeta = audioFiles.map((f) => ({ id: f.id, name: f.name }));
+    const directDownloadScript = `
+import os, shutil, json, urllib.request
+
+dataset_dir = '/content/rvc_dataset'
+if ${clearDataset ? 'True' : 'False'}:
+    shutil.rmtree(dataset_dir, ignore_errors=True)
+os.makedirs(dataset_dir, exist_ok=True)
+
+files = json.loads(${JSON.stringify(JSON.stringify(filesMeta))})
+token = ${JSON.stringify(accessToken)}
+loaded = []
+
+for item in files:
+    url = f"https://www.googleapis.com/drive/v3/files/{item['id']}?alt=media"
+    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+    dest = os.path.join(dataset_dir, item['name'])
+    with urllib.request.urlopen(req, timeout=120) as resp, open(dest, 'wb') as out:
+        shutil.copyfileobj(resp, out)
+    loaded.append(item['name'])
+
+print(json.dumps({"loaded": loaded, "count": len(loaded)}))
+`;
+    const execRes = await executor.executeCode(kernelId, directDownloadScript);
+    if (execRes.status !== 'ok') {
+      throw new Error(execRes.stderr || 'فشل تحميل الملفات من Google Drive داخل بيئة Colab');
     }
 
-    const loadedFiles: string[] = [];
-    for (const file of downloadedFiles) {
-      const script = buildUploadScript(file.name, file.base64, 'train');
-      await executor.executeCode(kernelId, script);
-      loadedFiles.push(file.name);
-    }
+    const match = execRes.stdout.match(/\{[\s\S]*\}/);
+    const parsed = match ? JSON.parse(match[0]) : { loaded: filesMeta.map((f) => f.name) };
 
     res.json({
       success: true,
       folderId,
-      loadedCount: loadedFiles.length,
-      files: loadedFiles,
+      loadedCount: parsed.loaded?.length ?? filesMeta.length,
+      files: parsed.loaded ?? filesMeta.map((f) => f.name),
     });
   } catch (err: any) {
     res.status(err.response?.status || 500).json({

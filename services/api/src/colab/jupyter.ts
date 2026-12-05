@@ -32,7 +32,8 @@ export class JupyterExecutor {
    * Retries on transient 404/502/503/504 while Colab proxy finishes warming up.
    */
   async getOrCreateKernel(): Promise<string> {
-    const maxAttempts = 4;
+    const maxAttempts = 7;
+    const delays = [3000, 4000, 5000, 6000, 8000, 10000];
     let lastErr: any;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -66,7 +67,7 @@ export class JupyterExecutor {
         if (!isTransient || attempt === maxAttempts) {
           break;
         }
-        await new Promise((r) => setTimeout(r, 3000));
+        await new Promise((r) => setTimeout(r, delays[attempt - 1] || 5000));
       }
     }
 
