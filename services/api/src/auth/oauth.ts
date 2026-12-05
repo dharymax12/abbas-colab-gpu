@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { COLAB_SCOPES, REQUIRED_COLAB_SCOPE } from '@abbas-colab-gpu/shared';
+import { COLAB_SCOPES, REQUIRED_COLAB_SCOPE, REQUIRED_DRIVE_SCOPE } from '@abbas-colab-gpu/shared';
 import { config } from '../config';
 import { getAxiosProxyConfig } from '../utils/proxy-agent';
 import {
@@ -183,4 +183,9 @@ export async function revokeGoogleTokens(sessionId: string): Promise<void> {
 export function checkColabScope(scopeString?: string): boolean {
   if (!scopeString) return false;
   return scopeString.includes(REQUIRED_COLAB_SCOPE);
+}
+
+export function checkDriveScope(scopeString?: string): boolean {
+  if (!scopeString) return false;
+  return scopeString.includes(REQUIRED_DRIVE_SCOPE);
 }

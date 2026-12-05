@@ -5,6 +5,7 @@ import { config } from './config';
 import { healthRouter } from './routes/health';
 import { authRouter } from './routes/auth';
 import { colabRouter } from './routes/colab';
+import { driveRouter } from './routes/drive';
 import { voiceRouter } from './voice/router';
 
 const app = express();
@@ -31,6 +32,7 @@ app.use(cookieParser(config.sessionSecret));
 app.use('/api', healthRouter);
 app.use('/api/auth', authRouter);
 app.use('/api/colab', colabRouter);
+app.use('/api/drive', driveRouter);
 app.use('/api/voice', voiceRouter);
 
 // Global Error Handler

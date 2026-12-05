@@ -9,6 +9,7 @@ export interface AuthStatusResponse {
   authenticated: boolean;
   user?: UserProfile;
   hasColabScope: boolean;
+  hasDriveScope?: boolean;
   expiresInSeconds?: number;
 }
 

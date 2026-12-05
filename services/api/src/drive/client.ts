@@ -1,0 +1,171 @@
+import axios from 'axios';
+import { DRIVE_APP_FOLDER_NAME } from '@abbas-colab-gpu/shared';
+import { getAxiosProxyConfig } from '../utils/proxy-agent';
+
+const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
+const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
+
+export interface DriveFolderInfo {
+  id: string;
+  name: string;
+  webViewLink?: string;
+}
+
+export interface DriveFileItem {
+  id: string;
+  name: string;
+  mimeType: string;
+  size?: string;
+  modifiedTime?: string;
+  webViewLink?: string;
+}
+
+export class DriveClient {
+  constructor(private readonly accessToken: string) {}
+
+  private get headers() {
+    return {
+      Authorization: `Bearer ${this.accessToken}`,
+    };
+  }
+
+  /**
+   * Finds or creates the dedicated `abbas-colab-gpu` folder in the user's Google Drive.
+   */
+  async ensureAppFolder(): Promise<DriveFolderInfo> {
+    const query = `mimeType = 'application/vnd.google-apps.folder' and name = '${DRIVE_APP_FOLDER_NAME}' and trashed = false`;
+    const searchRes = await axios.get(`${DRIVE_API_BASE}/files`, {
+      headers: this.headers,
+      params: {
+        q: query,
+        fields: 'files(id, name, webViewLink)',
+        pageSize: 1,
+      },
+      ...getAxiosProxyConfig(),
+    });
+
+    const existing = searchRes.data?.files?.[0];
+    if (existing) {
+      return existing as DriveFolderInfo;
+    }
+
+    const createRes = await axios.post(
+      `${DRIVE_API_BASE}/files`,
+      {
+        name: DRIVE_APP_FOLDER_NAME,
+        mimeType: 'application/vnd.google-apps.folder',
+      },
+      {
+        headers: {
+          ...this.headers,
+          'Content-Type': 'application/json',
+        },
+        params: {
+          fields: 'id, name, webViewLink',
+        },
+        ...getAxiosProxyConfig(),
+      }
+    );
+
+    return createRes.data as DriveFolderInfo;
+  }
+
+  /**
+   * Lists all non-trashed files inside the `abbas-colab-gpu` folder.
+   */
+  async listAppFiles(): Promise<{ folder: DriveFolderInfo; files: DriveFileItem[] }> {
+    const folder = await this.ensureAppFolder();
+    const res = await axios.get(`${DRIVE_API_BASE}/files`, {
+      headers: this.headers,
+      params: {
+        q: `'${folder.id}' in parents and trashed = false`,
+        fields: 'files(id, name, mimeType, size, modifiedTime, webViewLink)',
+        orderBy: 'modifiedTime desc',
+        pageSize: 100,
+      },
+      ...getAxiosProxyConfig(),
+    });
+
+    return {
+      folder,
+      files: (res.data?.files || []) as DriveFileItem[],
+    };
+  }
+
+  /**
+   * Uploads a file (from base64) into the `abbas-colab-gpu` folder.
+   */
+  async uploadFileToAppFolder(
+    filename: string,
+    base64Data: string,
+    mimeType = 'application/octet-stream'
+  ): Promise<DriveFileItem> {
+    const folder = await this.ensureAppFolder();
+    const cleanB64 = base64Data.includes(',') ? base64Data.split(',')[1] : base64Data;
+    const fileBuffer = Buffer.from(cleanB64, 'base64');
+
+    const boundary = `abbas_colab_boundary_${Date.now()}`;
+    const metadata = JSON.stringify({
+      name: filename,
+      parents: [folder.id],
+    });
+
+    const part1 = Buffer.from(
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+      'utf-8'
+    );
+    const part3 = Buffer.from(`\r\n--${boundary}--`, 'utf-8');
+    const body = Buffer.concat([part1, fileBuffer, part3]);
+
+    const res = await axios.post(`${DRIVE_UPLOAD_BASE}/files`, body, {
+      headers: {
+        ...this.headers,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+        'Content-Length': body.length,
+      },
+      params: {
+        uploadType: 'multipart',
+        fields: 'id, name, mimeType, size, modifiedTime, webViewLink',
+      },
+      maxBodyLength: Infinity,
+      maxContentLength: Infinity,
+      ...getAxiosProxyConfig(),
+    });
+
+    return res.data as DriveFileItem;
+  }
+
+  /**
+   * Downloads a file from Google Drive and returns its metadata and base64 contents.
+   */
+  async downloadFileBase64(fileId: string): Promise<{ name: string; mimeType: string; base64: string }> {
+    const metaRes = await axios.get(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`, {
+      headers: this.headers,
+      params: { fields: 'id, name, mimeType' },
+      ...getAxiosProxyConfig(),
+    });
+
+    const contentRes = await axios.get(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`, {
+      headers: this.headers,
+      params: { alt: 'media' },
+      responseType: 'arraybuffer',
+      ...getAxiosProxyConfig(),
+    });
+
+    return {
+      name: metaRes.data.name,
+      mimeType: metaRes.data.mimeType,
+      base64: Buffer.from(contentRes.data).toString('base64'),
+    };
+  }
+
+  /**
+   * Deletes a file from Google Drive.
+   */
+  async deleteFile(fileId: string): Promise<void> {
+    await axios.delete(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`, {
+      headers: this.headers,
+      ...getAxiosProxyConfig(),
+    });
+  }
+}

@@ -2,11 +2,14 @@ import { Router, Request, Response } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import {
   checkColabScope,
+  checkDriveScope,
   createGoogleAuthUrl,
   exchangeCodeForTokens,
+  getValidAccessToken,
   revokeGoogleTokens,
 } from '../auth/oauth';
 import { getSession } from '../auth/session';
+import { DriveClient } from '../drive/client';
 import { config } from '../config';
 
 export const authRouter = Router();
@@ -64,7 +67,18 @@ authRouter.get('/google/callback', ensureSession, async (req: Request, res: Resp
   }
 
   try {
-    await exchangeCodeForTokens(sessionId, String(code), String(state));
+    const session = await exchangeCodeForTokens(sessionId, String(code), String(state));
+
+    // Automatically create/verify the dedicated `abbas-colab-gpu` folder in Google Drive
+    if (checkDriveScope(session.scope)) {
+      try {
+        const token = await getValidAccessToken(sessionId);
+        await new DriveClient(token).ensureAppFolder();
+      } catch (driveErr: any) {
+        console.warn('[Auth] Could not auto-init Drive folder abbas-colab-gpu:', driveErr.message);
+      }
+    }
+
     const redirectUrl = new URL(config.webOrigin);
     redirectUrl.searchParams.set('auth_success', 'true');
     return res.redirect(redirectUrl.toString());
@@ -88,6 +102,7 @@ authRouter.get('/status', ensureSession, (req: Request, res: Response) => {
     return res.json({
       authenticated: false,
       hasColabScope: false,
+      hasDriveScope: false,
     });
   }
 
@@ -99,6 +114,7 @@ authRouter.get('/status', ensureSession, (req: Request, res: Response) => {
     authenticated: true,
     user: session.user,
     hasColabScope: checkColabScope(session.scope),
+    hasDriveScope: checkDriveScope(session.scope),
     expiresInSeconds,
   });
 });

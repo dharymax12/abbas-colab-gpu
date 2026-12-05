@@ -16,22 +16,29 @@ import {
 export const voiceRouter = Router();
 
 /** Helper: get active Jupyter executor for the session */
-async function getJupyterExecutor(req: Request): Promise<{ executor: JupyterExecutor; kernelId: string }> {
+export async function getJupyterExecutor(req: Request): Promise<{ executor: JupyterExecutor; kernelId: string }> {
   const sessionId = (req as any).sessionId;
   const session = getSession(sessionId);
   const accessToken = await getValidAccessToken(sessionId);
   const client = new ColabClient(accessToken);
 
+  const badStates = ['TERMINATING', 'FAILED', 'STOPPED'];
   let runtimeName = session?.lastActiveRuntimeName;
   let runtime = runtimeName ? await client.getRuntime(runtimeName).catch(() => null) : null;
 
-  // Fallback: if saved runtime is gone or not RUNNING, find an active RUNNING runtime
-  if (!runtime || runtime.state !== 'RUNNING' || !runtime.connectionInfo?.url) {
+  const hasConn = (r: any) => Boolean(r?.connectionInfo?.url && r?.connectionInfo?.token);
+  const isBad = (r: any) => Boolean(r?.state && badStates.includes(r.state));
+
+  // Fallback: if saved runtime is gone, terminated, or missing connectionInfo, find an active runtime
+  if (!runtime || !hasConn(runtime) || isBad(runtime)) {
     const runtimes = await client.listRuntimes().catch(() => []);
-    const active = runtimes.find((r) => r.state === 'RUNNING') || runtimes.find((r) => r.state !== 'TERMINATING' && r.state !== 'FAILED');
+    const active =
+      runtimes.find((r) => r.state === 'RUNNING' && hasConn(r)) ||
+      runtimes.find((r) => !isBad(r) && hasConn(r)) ||
+      runtimes.find((r) => !isBad(r));
     if (active) {
       runtimeName = active.name;
-      runtime = active.connectionInfo?.url ? active : await client.getRuntime(active.name);
+      runtime = hasConn(active) ? active : await client.getRuntime(active.name);
       if (session) {
         session.lastActiveRuntimeName = runtime.name;
         saveSession(session);
@@ -40,13 +47,16 @@ async function getJupyterExecutor(req: Request): Promise<{ executor: JupyterExec
   }
 
   if (!runtime) throw new Error('NO_ACTIVE_RUNTIME: يرجى تخصيص بيئة T4 أولاً.');
-  if (runtime.state !== 'RUNNING' || !runtime.connectionInfo?.url || !runtime.connectionInfo?.token) {
-    throw new Error(`RUNTIME_NOT_READY: حالة البيئة (${runtime.state}) غير جاهزة بعد. انتظر حتى تصبح RUNNING أو خصص بيئة جديدة.`);
+  if (isBad(runtime)) {
+    throw new Error(`RUNTIME_NOT_READY: حالة البيئة (${runtime.state}) غير نشطة. يرجى تخصيص بيئة جديدة.`);
+  }
+  if (!hasConn(runtime)) {
+    throw new Error(`RUNTIME_NOT_READY: بيانات الاتصال بالبيئة غير جاهزة بعد (${runtime.state || 'STARTING'}). انتظر قليلاً ثم أعد المحاولة.`);
   }
 
   const executor = new JupyterExecutor({
-    url: runtime.connectionInfo.url,
-    proxyToken: runtime.connectionInfo.token,
+    url: runtime.connectionInfo!.url!,
+    proxyToken: runtime.connectionInfo!.token!,
   });
 
   const kernelId = await executor.getOrCreateKernel();

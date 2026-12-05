@@ -2,7 +2,8 @@ import React, { useState, useRef, useCallback } from 'react';
 import {
   Mic, Upload, Play, Download,
   Loader2, CheckCircle2, AlertTriangle, Settings,
-  Music, Wand2, List, ChevronDown, ChevronUp
+  Music, Wand2, List, ChevronDown, ChevronUp,
+  HardDrive, FolderOpen, Trash2, ExternalLink
 } from 'lucide-react';
 
 // ─── API helpers ───────────────────────────────────────────────
@@ -21,6 +22,13 @@ async function apiPost(path: string, body: any) {
 
 async function apiGet(path: string) {
   const res = await fetch(`${API_BASE}${path}`, { credentials: 'include' });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.message || data.error || 'خطأ في الخادم');
+  return data;
+}
+
+async function apiDelete(path: string) {
+  const res = await fetch(`${API_BASE}${path}`, { method: 'DELETE', credentials: 'include' });
   const data = await res.json();
   if (!res.ok) throw new Error(data.message || data.error || 'خطأ في الخادم');
   return data;
@@ -46,7 +54,16 @@ interface VoiceModel {
   model_file: string | null;
 }
 
-type TabId = 'setup' | 'train' | 'infer' | 'models';
+interface DriveFile {
+  id: string;
+  name: string;
+  mimeType: string;
+  size?: string;
+  modifiedTime?: string;
+  webViewLink?: string;
+}
+
+type TabId = 'setup' | 'train' | 'infer' | 'models' | 'drive';
 
 // ─── Tab: Setup ────────────────────────────────────────────────
 const SetupTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
@@ -256,6 +273,22 @@ const InferTab: React.FC<{ models: VoiceModel[]; onLog: (m: string) => void }> =
     link.click();
   };
 
+  const [savingDrive, setSavingDrive] = useState(false);
+  const saveOutputToDrive = async () => {
+    if (!audioB64) return;
+    setSavingDrive(true);
+    try {
+      const filename = `converted_${selectedModel || 'voice'}_${Date.now()}.wav`;
+      await apiPost('/drive/upload', { filename, base64: audioB64, mimeType: 'audio/wav' });
+      onLog(`✅ تم حفظ ${filename} في مجلد abbas-colab-gpu على Google Drive`);
+    } catch (e: any) {
+      setError(e.message);
+      onLog(`❌ فشل الحفظ في Drive: ${e.message}`);
+    } finally {
+      setSavingDrive(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -300,11 +333,19 @@ const InferTab: React.FC<{ models: VoiceModel[]; onLog: (m: string) => void }> =
             <CheckCircle2 className="w-4 h-4" /> الصوت المحاكى جاهز للاستماع والتنزيل
           </p>
           <audio controls className="w-full" src={`data:audio/wav;base64,${audioB64}`} />
-          <button onClick={downloadAudio}
-            className="flex items-center gap-2 bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-xl text-sm transition-all cursor-pointer"
-          >
-            <Download className="w-4 h-4" /> تنزيل الصوت المحاكى
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={downloadAudio}
+              className="flex items-center gap-2 bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-xl text-sm transition-all cursor-pointer"
+            >
+              <Download className="w-4 h-4" /> تنزيل الصوت المحاكى
+            </button>
+            <button onClick={saveOutputToDrive} disabled={savingDrive}
+              className="flex items-center gap-2 bg-indigo-600/80 hover:bg-indigo-600 disabled:opacity-40 text-white px-4 py-2 rounded-xl text-sm transition-all cursor-pointer"
+            >
+              {savingDrive ? <Loader2 className="w-4 h-4 animate-spin" /> : <HardDrive className="w-4 h-4" />}
+              حفظ في Google Drive
+            </button>
+          </div>
         </div>
       )}
 
@@ -321,18 +362,32 @@ const InferTab: React.FC<{ models: VoiceModel[]; onLog: (m: string) => void }> =
 };
 
 // ─── Tab: Models ───────────────────────────────────────────────
-const ModelsTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
-  const [models, setModels] = useState<VoiceModel[]>([]);
+const ModelsTab: React.FC<{
+  models: VoiceModel[];
+  onRefresh: () => Promise<void>;
+  onLog: (m: string) => void;
+}> = ({ models, onRefresh, onLog }) => {
   const [loading, setLoading] = useState(false);
+  const [savingModel, setSavingModel] = useState<string | null>(null);
 
   const refresh = async () => {
     setLoading(true);
     try {
-      const res = await apiGet('/voice/models');
-      setModels(res.models || []);
-      onLog(`📋 عُثر على ${res.models?.length || 0} نموذج`);
-    } catch (e: any) { onLog(`❌ ${e.message}`); }
-    finally { setLoading(false); }
+      await onRefresh();
+    } finally { setLoading(false); }
+  };
+
+  const saveModelToDrive = async (modelName: string) => {
+    setSavingModel(modelName);
+    onLog(`☁️ جاري حفظ نموذج "${modelName}" إلى Google Drive (abbas-colab-gpu)…`);
+    try {
+      const res = await apiPost('/drive/save-model', { modelName });
+      onLog(`✅ تم حفظ ${res.file?.name || modelName} في Google Drive!`);
+    } catch (e: any) {
+      onLog(`❌ فشل حفظ النموذج في Drive: ${e.message}`);
+    } finally {
+      setSavingModel(null);
+    }
   };
 
   return (
@@ -350,7 +405,7 @@ const ModelsTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
 
       <div className="space-y-2">
         {models.map(m => (
-          <div key={m.name} className="bg-slate-800 border border-slate-700 rounded-xl p-4 flex items-center justify-between">
+          <div key={m.name} className="bg-slate-800 border border-slate-700 rounded-xl p-4 flex items-center justify-between gap-3">
             <div>
               <p className="text-white font-medium">{m.name}</p>
               <p className="text-xs text-slate-400 mt-0.5">
@@ -358,7 +413,182 @@ const ModelsTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
                 {' · '}{m.training_slices} شريحة تدريب
               </p>
             </div>
-            {m.has_model && <CheckCircle2 className="w-5 h-5 text-emerald-400" />}
+            <div className="flex items-center gap-2">
+              {m.has_model && (
+                <button
+                  onClick={() => saveModelToDrive(m.name)}
+                  disabled={savingModel === m.name}
+                  className="flex items-center gap-1.5 bg-indigo-600/80 hover:bg-indigo-600 disabled:opacity-40 text-white px-3 py-1.5 rounded-lg text-xs cursor-pointer transition-all"
+                >
+                  {savingModel === m.name ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <HardDrive className="w-3.5 h-3.5" />}
+                  حفظ في Drive
+                </button>
+              )}
+              {m.has_model && <CheckCircle2 className="w-5 h-5 text-emerald-400" />}
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+// ─── Tab: Google Drive (abbas-colab-gpu) ───────────────────────
+const DriveTab: React.FC<{ onLog: (m: string) => void; onModelsChanged: () => Promise<void> }> = ({ onLog, onModelsChanged }) => {
+  const [folder, setFolder] = useState<{ id: string; name: string; webViewLink?: string } | null>(null);
+  const [files, setFiles] = useState<DriveFile[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [uploading, setUploading] = useState(false);
+  const [busyFileId, setBusyFileId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const loadFiles = async () => {
+    setLoading(true); setError(null);
+    try {
+      const res = await apiGet('/drive/files');
+      setFolder(res.folder);
+      setFiles(res.files || []);
+      onLog(`📁 تم فتح مجلد Google Drive (${res.folder?.name}) — ${res.files?.length || 0} ملف`);
+    } catch (e: any) {
+      setError(e.message);
+      onLog(`❌ خطأ Google Drive: ${e.message}`);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleUploadToDrive = async (file: File) => {
+    setUploading(true); setError(null);
+    onLog(`☁️ جاري رفع "${file.name}" إلى مجلد abbas-colab-gpu في Google Drive…`);
+    try {
+      const b64 = await fileToBase64(file);
+      await apiPost('/drive/upload', {
+        filename: file.name,
+        base64: b64,
+        mimeType: file.type || 'audio/wav',
+      });
+      onLog(`✅ تم رفع "${file.name}" إلى Google Drive بنجاح!`);
+      await loadFiles();
+    } catch (e: any) {
+      setError(e.message);
+      onLog(`❌ فشل الرفع إلى Drive: ${e.message}`);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleLoadToColab = async (file: DriveFile) => {
+    setBusyFileId(file.id); setError(null);
+    const isModel = file.name.toLowerCase().endsWith('.pth');
+    onLog(`⬇️ جاري نقل "${file.name}" من Google Drive إلى بيئة Colab T4…`);
+    try {
+      await apiPost('/drive/load-to-colab', {
+        fileId: file.id,
+        purpose: isModel ? 'model' : 'train',
+      });
+      onLog(`✅ تم نقل "${file.name}" إلى Colab بنجاح!`);
+      if (isModel) await onModelsChanged();
+    } catch (e: any) {
+      setError(e.message);
+      onLog(`❌ فشل النقل إلى Colab: ${e.message}`);
+    } finally {
+      setBusyFileId(null);
+    }
+  };
+
+  const handleDelete = async (file: DriveFile) => {
+    setBusyFileId(file.id); setError(null);
+    try {
+      await apiDelete(`/drive/files/${file.id}`);
+      setFiles(prev => prev.filter(f => f.id !== file.id));
+      onLog(`🗑️ تم حذف "${file.name}" من Google Drive`);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusyFileId(null);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="bg-slate-800/60 border border-slate-700 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-sm font-medium text-white flex items-center gap-2">
+            <FolderOpen className="w-4 h-4 text-indigo-400" />
+            مجلد Google Drive الخاص بالتطبيق: <span className="font-mono text-indigo-300">abbas-colab-gpu</span>
+          </p>
+          <p className="text-xs text-slate-400 mt-0.5">
+            احفظ النماذج المدرّبة والملفات الصوتية في حسابك على Drive، واسترجعها إلى Colab في أي وقت.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {folder?.webViewLink && (
+            <a href={folder.webViewLink} target="_blank" rel="noreferrer"
+              className="flex items-center gap-1.5 bg-slate-700 hover:bg-slate-600 text-white px-3 py-2 rounded-xl text-xs transition-all"
+            >
+              <ExternalLink className="w-3.5 h-3.5" /> فتح في Drive
+            </a>
+          )}
+          <button onClick={loadFiles} disabled={loading}
+            className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white px-4 py-2 rounded-xl text-sm cursor-pointer transition-all"
+          >
+            {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <HardDrive className="w-4 h-4" />}
+            {folder ? 'تحديث الملفات' : 'اتصال وإنشاء المجلد'}
+          </button>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3">
+        <button onClick={() => fileRef.current?.click()} disabled={uploading}
+          className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white px-4 py-2 rounded-xl text-sm cursor-pointer transition-all"
+        >
+          {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
+          {uploading ? 'جاري الرفع…' : 'رفع ملف صوتي إلى Google Drive'}
+        </button>
+        <input ref={fileRef} type="file" accept=".wav,.mp3,.m4a,.ogg,.pth" className="hidden"
+          onChange={e => {
+            const f = e.target.files?.[0];
+            if (f) handleUploadToDrive(f);
+            e.target.value = '';
+          }}
+        />
+      </div>
+
+      {error && (
+        <div className="text-rose-400 text-sm bg-rose-500/10 border border-rose-500/20 p-3 rounded-xl">
+          {error}
+        </div>
+      )}
+
+      {files.length === 0 && folder && !loading && (
+        <p className="text-slate-500 text-sm text-center py-6">المجلد فارغ حالياً — يمكنك رفع ملفات صوتية أو حفظ النماذج هنا.</p>
+      )}
+
+      <div className="space-y-2">
+        {files.map(f => (
+          <div key={f.id} className="bg-slate-800 border border-slate-700 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-sm text-white font-medium">{f.name}</p>
+              <p className="text-xs text-slate-400">
+                {f.size ? `${(Number(f.size) / 1024).toFixed(1)} KB` : ''}
+                {f.modifiedTime ? ` · ${new Date(f.modifiedTime).toLocaleString('ar-SA')}` : ''}
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button onClick={() => handleLoadToColab(f)} disabled={busyFileId === f.id}
+                className="flex items-center gap-1.5 bg-indigo-600/80 hover:bg-indigo-600 disabled:opacity-40 text-white px-3 py-1.5 rounded-lg text-xs cursor-pointer transition-all"
+              >
+                {busyFileId === f.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                إرسال إلى Colab
+              </button>
+              <button onClick={() => handleDelete(f)} disabled={busyFileId === f.id}
+                className="flex items-center gap-1 bg-rose-600/20 hover:bg-rose-600/40 text-rose-400 px-2.5 py-1.5 rounded-lg text-xs cursor-pointer transition-all"
+                title="حذف من Drive"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         ))}
       </div>
@@ -374,7 +604,7 @@ interface VoiceStudioProps {
 
 export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRuntime }) => {
   const [activeTab, setActiveTab] = useState<TabId>('setup');
-  const [models] = useState<VoiceModel[]>([]);
+  const [models, setModels] = useState<VoiceModel[]>([]);
   const [consoleLogs, setConsoleLogs] = useState<string[]>([]);
   const [collapsed, setCollapsed] = useState(false);
 
@@ -382,6 +612,16 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
     const ts = new Date().toLocaleTimeString('ar-SA');
     setConsoleLogs(prev => [...prev.slice(-199), `[${ts}] ${msg}`]);
   }, []);
+
+  const refreshModels = useCallback(async () => {
+    try {
+      const res = await apiGet('/voice/models');
+      setModels(res.models || []);
+      appendLog(`📋 عُثر على ${res.models?.length || 0} نموذج`);
+    } catch (e: any) {
+      appendLog(`❌ ${e.message}`);
+    }
+  }, [appendLog]);
 
   if (!authenticated || !hasRuntime) {
     return (
@@ -402,6 +642,7 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
     { id: 'train', label: 'تدريب نموذج', icon: <Mic className="w-4 h-4" /> },
     { id: 'infer', label: 'محاكاة الصوت', icon: <Wand2 className="w-4 h-4" /> },
     { id: 'models', label: 'النماذج', icon: <List className="w-4 h-4" /> },
+    { id: 'drive', label: 'Google Drive', icon: <HardDrive className="w-4 h-4" /> },
   ];
 
   return (
@@ -414,13 +655,13 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
             استوديو محاكاة الأصوات — RVC على T4 GPU
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            رفع أصوات، تدريب نماذج، ومحاكاة أي صوت مباشرةً من داخل بيئة Colab T4
+            رفع أصوات، تدريب نماذج، حفظها في Google Drive، ومحاكاة أي صوت مباشرةً من داخل بيئة Colab T4
           </p>
         </div>
       </div>
 
       {/* Tabs */}
-      <div className="flex border-b border-slate-800">
+      <div className="flex flex-wrap border-b border-slate-800">
         {tabs.map(t => (
           <button key={t.id} onClick={() => setActiveTab(t.id)}
             className={`flex items-center gap-1.5 px-4 py-3 text-sm font-medium transition-colors cursor-pointer
@@ -438,7 +679,8 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
         {activeTab === 'setup' && <SetupTab onLog={appendLog} />}
         {activeTab === 'train' && <TrainTab onLog={appendLog} />}
         {activeTab === 'infer' && <InferTab models={models} onLog={appendLog} />}
-        {activeTab === 'models' && <ModelsTab onLog={appendLog} />}
+        {activeTab === 'models' && <ModelsTab models={models} onRefresh={refreshModels} onLog={appendLog} />}
+        {activeTab === 'drive' && <DriveTab onLog={appendLog} onModelsChanged={refreshModels} />}
       </div>
 
       {/* Voice Console */}
