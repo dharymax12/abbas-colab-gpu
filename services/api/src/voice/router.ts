@@ -1,7 +1,8 @@
 import { Router, Request, Response } from 'express';
-import { getValidAccessToken } from '../auth/oauth';
+import { getValidAccessToken, checkDriveScope } from '../auth/oauth';
 import { getSession, saveSession } from '../auth/session';
 import { ColabClient } from '../colab/client';
+import { DriveClient } from '../drive/client';
 import { JupyterExecutor } from '../colab/jupyter';
 import { ensureSession } from '../routes/auth';
 import {
@@ -80,7 +81,7 @@ function extractJson(stdout: string): any {
 voiceRouter.post('/setup', ensureSession, async (req: Request, res: Response) => {
   try {
     const { executor, kernelId } = await getJupyterExecutor(req);
-    const result = await executor.executeCode(kernelId, INSTALL_RVC_DEPS);
+    const result = await executor.executeCode(kernelId, INSTALL_RVC_DEPS, undefined, 600000);
     const parsed = extractJson(result.stdout);
     res.json({
       success: result.status === 'ok',
@@ -100,7 +101,7 @@ voiceRouter.post('/setup', ensureSession, async (req: Request, res: Response) =>
  */
 voiceRouter.post('/upload', ensureSession, async (req: Request, res: Response) => {
   try {
-    const { filename, base64, purpose = 'train' } = req.body;
+    const { filename, base64, purpose = 'train', saveToDrive = false, modelName, mimeType } = req.body;
     if (!filename || !base64) {
       return res.status(400).json({ error: 'MISSING_FIELDS', message: 'filename و base64 مطلوبان' });
     }
@@ -113,13 +114,36 @@ voiceRouter.post('/upload', ensureSession, async (req: Request, res: Response) =
 
     const { executor, kernelId } = await getJupyterExecutor(req);
     const script = buildUploadScript(filename, base64, purpose as 'train' | 'infer');
-    const result = await executor.executeCode(kernelId, script);
+    const result = await executor.executeCode(kernelId, script, undefined, 300000);
     const parsed = extractJson(result.stdout);
+
+    let driveSaved = false;
+    let driveError: string | undefined;
+    if (saveToDrive && modelName) {
+      try {
+        const sessionId = (req as any).sessionId;
+        const session = getSession(sessionId);
+        if (checkDriveScope(session?.scope)) {
+          const token = await getValidAccessToken(sessionId);
+          await new DriveClient(token).uploadFileToAppFolder(
+            filename,
+            base64,
+            mimeType || 'audio/wav',
+            String(modelName).trim()
+          );
+          driveSaved = true;
+        }
+      } catch (dErr: any) {
+        driveError = dErr.message;
+      }
+    }
 
     res.json({
       success: result.status === 'ok',
       message: `تم رفع ${filename} بنجاح`,
       details: parsed,
+      driveSaved,
+      driveError,
     });
   } catch (err: any) {
     res.status(500).json({ error: 'UPLOAD_FAILED', message: err.message });
@@ -138,10 +162,16 @@ voiceRouter.post('/preprocess', ensureSession, async (req: Request, res: Respons
 
     const { executor, kernelId } = await getJupyterExecutor(req);
     const script = buildPreprocessScript(modelName, sampleRate);
-    const result = await executor.executeCode(kernelId, script);
+    const result = await executor.executeCode(kernelId, script, undefined, 300000);
     const parsed = extractJson(result.stdout);
+    const ok = result.status === 'ok' && parsed?.status === 'preprocessed' && (parsed?.slices ?? 0) > 0;
 
-    res.json({ success: result.status === 'ok', details: parsed, stdout: result.stdout });
+    res.json({
+      success: ok,
+      details: parsed,
+      stdout: result.stdout,
+      stderr: result.stderr || (result.status === 'timeout' ? 'انتهت مهلة معالجة الصوت' : undefined),
+    });
   } catch (err: any) {
     res.status(500).json({ error: 'PREPROCESS_FAILED', message: err.message });
   }
@@ -163,7 +193,7 @@ voiceRouter.post('/train', ensureSession, async (req: Request, res: Response) =>
     const logs: string[] = [];
     const result = await executor.executeCode(kernelId, script, (log) => {
       logs.push(log.text);
-    });
+    }, 600000);
 
     // Parse all progress lines
     const progressLines = result.stdout

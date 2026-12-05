@@ -84,7 +84,8 @@ export class JupyterExecutor {
   async executeCode(
     kernelId: string,
     code: string,
-    onLog?: (log: ExecutionLog) => void
+    onLog?: (log: ExecutionLog) => void,
+    timeoutMs: number = 300000
   ): Promise<{
     stdout: string;
     stderr: string;
@@ -93,7 +94,7 @@ export class JupyterExecutor {
     status: 'ok' | 'error' | 'timeout';
   }> {
     try {
-      return await this.executeCodeOnce(kernelId, code, onLog);
+      return await this.executeCodeOnce(kernelId, code, onLog, timeoutMs);
     } catch (err: any) {
       if (String(err?.message || '').includes('404')) {
         console.warn(`[JupyterExecutor] Kernel ${kernelId} returned 404 on WebSocket, creating fresh kernel and retrying...`);
@@ -102,7 +103,7 @@ export class JupyterExecutor {
           { name: 'python3' },
           { headers: this.authHeaders, timeout: 60000, ...getAxiosProxyConfig() }
         );
-        return await this.executeCodeOnce(createRes.data.id, code, onLog);
+        return await this.executeCodeOnce(createRes.data.id, code, onLog, timeoutMs);
       }
       throw err;
     }
@@ -111,7 +112,8 @@ export class JupyterExecutor {
   private async executeCodeOnce(
     kernelId: string,
     code: string,
-    onLog?: (log: ExecutionLog) => void
+    onLog?: (log: ExecutionLog) => void,
+    timeoutMs: number = 300000
   ): Promise<{
     stdout: string;
     stderr: string;
@@ -151,7 +153,7 @@ export class JupyterExecutor {
         try {
           ws.close();
         } catch {}
-        appendLog('error', 'Execution timed out after 60 seconds');
+        appendLog('error', `Execution timed out after ${Math.round(timeoutMs / 1000)} seconds`);
         resolve({
           stdout,
           stderr,
@@ -159,7 +161,7 @@ export class JupyterExecutor {
           logs,
           status: 'timeout',
         });
-      }, 120000); // 2-minute execution timeout
+      }, timeoutMs);
 
       ws.on('open', () => {
         appendLog('status', 'Jupyter WebSocket channel connected.');

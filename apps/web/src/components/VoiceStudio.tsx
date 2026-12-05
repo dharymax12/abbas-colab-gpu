@@ -156,26 +156,22 @@ const TrainTab: React.FC<{ onLog: (m: string) => void; onTrained: () => Promise<
       setPhase('uploading'); setProgress(10);
 
       if (sourceMode === 'local' && file) {
-        onLog(`📤 قراءة الملف المحلي: ${file.name}`);
+        onLog(`📤 رفع الملف المحلي "${file.name}" إلى Colab وحفظه في Google Drive/${cleanModelName}…`);
         const b64 = await fileToBase64(file);
-
-        // Save to Google Drive under abbas-colab-gpu/<modelName>/
-        onLog(`☁️ حفظ "${file.name}" في Google Drive داخل abbas-colab-gpu/${cleanModelName}…`);
-        try {
-          await apiPost('/drive/upload', {
-            filename: file.name,
-            base64: b64,
-            mimeType: file.type || 'audio/wav',
-            folderName: cleanModelName,
-          });
-          onLog(`✅ تم حفظ "${file.name}" في Google Drive/${cleanModelName}`);
-        } catch (driveErr: any) {
-          onLog(`⚠️ تعذر الحفظ في Google Drive (${driveErr.message}) — سيتم المتابعة في Colab`);
-        }
-
-        // Upload to Colab
-        await apiPost('/voice/upload', { filename: file.name, base64: b64, purpose: 'train' });
+        const upRes = await apiPost('/voice/upload', {
+          filename: file.name,
+          base64: b64,
+          purpose: 'train',
+          saveToDrive: true,
+          modelName: cleanModelName,
+          mimeType: file.type || 'audio/wav',
+        });
         onLog(`✅ تم رفع ${file.name} إلى Colab`);
+        if (upRes.driveSaved) {
+          onLog(`✅ تم حفظ "${file.name}" في Google Drive داخل abbas-colab-gpu/${cleanModelName}`);
+        } else if (upRes.driveError) {
+          onLog(`⚠️ تعذر الحفظ في Google Drive (${upRes.driveError})`);
+        }
       } else {
         onLog(`☁️ جاري سحب الملفات الصوتية من مجلد Drive "${driveFolderInput.trim()}" إلى Colab…`);
         const loadRes = await apiPost('/drive/load-folder-to-colab', {
@@ -189,7 +185,10 @@ const TrainTab: React.FC<{ onLog: (m: string) => void; onTrained: () => Promise<
       setPhase('preprocessing'); setProgress(25);
       onLog('🔧 معالجة الصوت وتقطيعه إلى شرائح…');
       const ppRes = await apiPost('/voice/preprocess', { modelName: cleanModelName });
-      onLog(`✅ تم تقطيع الصوت: ${ppRes.details?.slices || '?'} شريحة`);
+      if (!ppRes.success || !ppRes.details?.slices) {
+        throw new Error(ppRes.stderr || 'فشلت معالجة الصوت أو لم يتم العثور على شرائح صالحة (تأكد أن مدة الصوت > ثانيتين)');
+      }
+      onLog(`✅ تم تقطيع الصوت: ${ppRes.details.slices} شريحة`);
 
       // 3. Train
       setPhase('training'); setProgress(30);
@@ -204,7 +203,7 @@ const TrainTab: React.FC<{ onLog: (m: string) => void; onTrained: () => Promise<
         onLog(`✅ اكتمل التدريب! النموذج: ${cleanModelName}.pth | الخسارة النهائية: ${loss}`);
         await onTrained();
       } else {
-        throw new Error(trainRes.stderr || 'فشل التدريب');
+        throw new Error(trainRes.finalStatus?.error || trainRes.stderr || 'فشل التدريب');
       }
     } catch (e: any) {
       setPhase('error');

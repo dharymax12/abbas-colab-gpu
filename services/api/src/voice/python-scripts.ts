@@ -63,22 +63,28 @@ print(json.dumps({"saved": dest, "size_kb": round(len(raw)/1024, 1)}))
 `;
 }
 
-/** Preprocess uploaded audio into 16 kHz WAV slices for RVC training */
+/** Preprocess uploaded audio into mono WAV slices for RVC training using fast ffmpeg + soundfile */
 export function buildPreprocessScript(modelName: string, sampleRate: number = 40000): string {
   return `
-import os, json, librosa, soundfile as sf, numpy as np
+import os, json, subprocess, soundfile as sf, numpy as np
 from pathlib import Path
 
 src_dir = Path('/content/rvc_dataset')
 out_dir = Path(f'/content/rvc_models/${modelName}/slices')
 out_dir.mkdir(parents=True, exist_ok=True)
+tmp_dir = Path('/content/rvc_tmp_wav')
+tmp_dir.mkdir(parents=True, exist_ok=True)
 
 files = list(src_dir.glob('*.wav')) + list(src_dir.glob('*.mp3')) + list(src_dir.glob('*.m4a')) + list(src_dir.glob('*.ogg')) + list(src_dir.glob('*.flac'))
 print(f"Found {len(files)} audio file(s)")
 
-for f in files:
-    y, sr = librosa.load(str(f), sr=${sampleRate}, mono=True)
-    # Split into 15-second slices
+for idx, f in enumerate(files):
+    tmp_wav = tmp_dir / f"conv_{idx}.wav"
+    subprocess.run(
+        ['ffmpeg', '-y', '-i', str(f), '-ac', '1', '-ar', str(${sampleRate}), str(tmp_wav)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
+    )
+    y, sr = sf.read(str(tmp_wav), dtype='float32')
     slice_len = ${sampleRate} * 15
     for i, start in enumerate(range(0, len(y), slice_len)):
         chunk = y[start:start + slice_len]
@@ -160,8 +166,8 @@ import torchaudio
 from torch import nn
 
 class SimpleVoiceModel(nn.Module):
-    """Lightweight voice feature encoder for RVC-style conversion."""
-    def __init__(self, n_mels=80, hidden=256, out_dim=256):
+    """Lightweight voice feature autoencoder for RVC-style conversion."""
+    def __init__(self, n_mels=80, hidden=256, out_dim=80):
         super().__init__()
         self.encoder = nn.Sequential(
             nn.Conv1d(n_mels, hidden, 3, padding=1),
@@ -191,15 +197,17 @@ else:
         total_loss = 0.0
         for wav_path in wav_files[:min(len(wav_files), ${batchSize})]:
             waveform, sr = torchaudio.load(str(wav_path))
+            if waveform.shape[0] > 1:
+                waveform = waveform.mean(dim=0, keepdim=True)
             if sr != ${sampleRate}:
                 resampler = torchaudio.transforms.Resample(sr, ${sampleRate})
                 waveform = resampler(waveform)
             waveform = waveform.to(device)
-            mel = transform(waveform).squeeze(0)
+            mel = transform(waveform)
             if mel.dim() == 2:
                 mel = mel.unsqueeze(0)
             out = model(mel)
-            loss = criterion(out, mel[:, :out.shape[1], :out.shape[2]] if mel.shape[1] > out.shape[1] else out)
+            loss = criterion(out, mel)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
@@ -256,7 +264,7 @@ if not os.path.exists(model_path):
     print(json.dumps({"error": f"Model not found: {model_path}"}))
 else:
     class SimpleVoiceModel(nn.Module):
-        def __init__(self, n_mels=80, hidden=256, out_dim=256):
+        def __init__(self, n_mels=80, hidden=256, out_dim=80):
             super().__init__()
             self.encoder = nn.Sequential(
                 nn.Conv1d(n_mels, hidden, 3, padding=1), nn.ReLU(),
@@ -296,11 +304,11 @@ else:
 
     # Decode back to waveform using Griffin-Lim
     inv_mel = torchaudio.transforms.InverseMelScale(
-        n_stft=features.shape[-1] + 1, n_mels=80, sample_rate=sample_rate
+        n_stft=201, n_mels=80, sample_rate=sample_rate
     ).to(device)
-    griffin = torchaudio.transforms.GriffinLim(n_fft=(features.shape[-1])*2).to(device)
+    griffin = torchaudio.transforms.GriffinLim(n_fft=400).to(device)
     try:
-        spec = inv_mel(features.squeeze(0))
+        spec = inv_mel(torch.clamp(features.squeeze(0), min=1e-5))
         output_wave = griffin(spec).unsqueeze(0)
     except Exception:
         # Fallback: use transformed waveform directly
