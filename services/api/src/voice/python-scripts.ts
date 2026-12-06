@@ -3,50 +3,50 @@
  * All code runs inside the user's real Colab T4 GPU kernel.
  */
 
-/** Install RVC dependencies — run once per runtime session */
+/** Install RVC / audio dependencies — fast & Python 3.11/3.12 compatible */
 export const INSTALL_RVC_DEPS = `
-import subprocess, sys, os
+import subprocess, sys, os, json, shutil
 
-def pip_install(packages: list):
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--no-deps"] + packages, check=True)
+print("⏳ Checking environment & installing audio/GPU dependencies...", flush=True)
 
-print("⏳ Installing RVC dependencies on T4 GPU...")
+def ensure_pkg(import_name, pip_name=None):
+    try:
+        __import__(import_name)
+        return True
+    except ImportError:
+        pkg = pip_name or import_name
+        print(f"Installing {pkg}...", flush=True)
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", pkg], check=True)
+        return True
 
-# Core audio processing
-subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-    "torch==2.1.0+cu121", "torchaudio==2.1.0+cu121",
-    "--index-url", "https://download.pytorch.org/whl/cu121"
-], check=True)
+# Ensure torch & torchaudio (Colab pre-installs CUDA-enabled versions; only install if missing)
+ensure_pkg("torch")
+ensure_pkg("torchaudio")
+ensure_pkg("soundfile")
+ensure_pkg("scipy")
+ensure_pkg("numpy")
 
-subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-    "librosa>=0.9.1",
-    "soundfile",
-    "praat-parselmouth",
-    "pyworld",
-    "faiss-gpu",
-    "scipy",
-    "numpy",
-    "tqdm",
-    "ffmpeg-python",
-], check=True)
+# Optional audio helpers (do not fail setup if an optional wheel is unavailable)
+for opt_import, opt_pip in [("librosa", "librosa"), ("ffmpeg", "ffmpeg-python")]:
+    try:
+        __import__(opt_import)
+    except ImportError:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", opt_pip], check=False)
 
-# Install Applio/RVC core
-subprocess.run([sys.executable, "-m", "pip", "install", "-q",
-    "git+https://github.com/IAHispano/Applio-RVC-Fork.git"
-], check=True)
-
-# Verify GPU
-import torch
+# Verify GPU & ffmpeg
+import torch, torchaudio, soundfile
 gpu_ok = torch.cuda.is_available()
 gpu_name = torch.cuda.get_device_name(0) if gpu_ok else "No GPU"
+ffmpeg_ok = shutil.which("ffmpeg") is not None
 
-import json
 print(json.dumps({
     "status": "ready",
     "cuda_available": gpu_ok,
     "gpu_name": gpu_name,
-    "torch_version": torch.__version__
-}, indent=2))
+    "torch_version": torch.__version__,
+    "torchaudio_version": torchaudio.__version__,
+    "ffmpeg_available": ffmpeg_ok
+}, indent=2), flush=True)
 `;
 
 /** Upload audio bytes (base64) to Colab and return the saved path */

@@ -84,10 +84,12 @@ voiceRouter.post('/setup', ensureSession, async (req: Request, res: Response) =>
     const result = await executor.executeCode(kernelId, INSTALL_RVC_DEPS, undefined, 600000);
     const parsed = extractJson(result.stdout);
     res.json({
-      success: result.status === 'ok',
-      message: parsed?.status === 'ready' ? 'تم تثبيت مكتبات RVC بنجاح' : 'اكتمل التثبيت',
+      success: result.status === 'ok' && parsed?.status === 'ready',
+      message: parsed?.status === 'ready' ? 'تم تثبيت مكتبات RVC بنجاح' : 'فشل التثبيت',
       details: parsed,
       stdout: result.stdout,
+      stderr: result.stderr,
+      status: result.status,
     });
   } catch (err: any) {
     res.status(500).json({ error: 'SETUP_FAILED', message: err.message });
