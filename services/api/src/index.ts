@@ -28,6 +28,26 @@ app.use(
 app.use(express.json({ limit: '60mb' }));
 app.use(cookieParser(config.sessionSecret));
 
+// Google Search Console verification file & root landing page
+app.get('/googleffe8c96ec4bd1a30.html', (_req, res) => {
+  res.type('text/html; charset=utf-8').send('google-site-verification: googleffe8c96ec4bd1a30.html');
+});
+
+app.get('/', (_req, res) => {
+  res.type('text/html; charset=utf-8').send(`<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Abbas Colab GPU API</title></head>
+<body style="font-family:sans-serif;background:#020617;color:#e2e8f0;padding:2rem;">
+  <h1>Abbas Colab GPU API</h1>
+  <p>Backend API service for <a href="https://abbascolab-gpu.web.app/" style="color:#60a5fa;">Abbas Colab GPU</a>.</p>
+  <p>
+    <a href="https://abbascolab-gpu.web.app/privacy.html" style="color:#60a5fa;">Privacy Policy</a> ·
+    <a href="https://abbascolab-gpu.web.app/terms.html" style="color:#60a5fa;">Terms of Service</a>
+  </p>
+</body>
+</html>`);
+});
+
 // Mount API routes
 app.use('/api', healthRouter);
 app.use('/api/auth', authRouter);
