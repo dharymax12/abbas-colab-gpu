@@ -1,17 +1,15 @@
 import React from 'react';
-import { Play, RefreshCw, Trash2, CheckCircle2, AlertTriangle, Loader2 } from 'lucide-react';
+import { Play, RefreshCw, Trash2, AlertTriangle, Loader2 } from 'lucide-react';
 
 interface GpuControlProps {
   authenticated: boolean;
   t4Eligible: boolean;
   isCheckingSpecs: boolean;
   isCreating: boolean;
-  isTesting: boolean;
   isDeleting: boolean;
   activeRuntime: any | null;
   onCheckSpecs: () => void;
   onCreateRuntime: () => void;
-  onTestGpu: () => void;
   onDeleteRuntime: () => void;
   creationProgress?: string;
 }
@@ -21,12 +19,10 @@ export const GpuControl: React.FC<GpuControlProps> = ({
   t4Eligible,
   isCheckingSpecs,
   isCreating,
-  isTesting,
   isDeleting,
   activeRuntime,
   onCheckSpecs,
   onCreateRuntime,
-  onTestGpu,
   onDeleteRuntime,
   creationProgress,
 }) => {
@@ -38,7 +34,7 @@ export const GpuControl: React.FC<GpuControlProps> = ({
             لوحة التحكم في بيئة Colab & GPU
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            إدارة دورة حياة بيئة العمل والتأكد من أهلية بطاقة NVIDIA T4 وتنفيذ اختبار CUDA الحقيقي
+            إدارة دورة حياة بيئة العمل والتأكد من أهلية بطاقة NVIDIA T4
           </p>
         </div>
 
@@ -75,21 +71,7 @@ export const GpuControl: React.FC<GpuControlProps> = ({
           <span>تخصيص بيئة T4 جديدة</span>
         </button>
 
-        {/* Button 3: Real GPU Test */}
-        <button
-          onClick={onTestGpu}
-          disabled={!authenticated || !activeRuntime || isTesting}
-          className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white font-medium px-5 py-2.5 rounded-xl text-sm transition-all shadow-md shadow-indigo-950/40 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-        >
-          {isTesting ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
-            <CheckCircle2 className="w-4 h-4" />
-          )}
-          <span>تنفيذ اختبار CUDA الحقيقي</span>
-        </button>
-
-        {/* Button 4: Delete Runtime */}
+        {/* Button 3: Delete Runtime */}
         {activeRuntime && (
           <button
             onClick={onDeleteRuntime}

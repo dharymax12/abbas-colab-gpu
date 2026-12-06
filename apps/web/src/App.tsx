@@ -14,7 +14,6 @@ import {
   createRuntime,
   pollOperationOrRuntime,
   deleteRuntime,
-  testGpu,
 } from './api';
 import { Header } from './components/Header';
 import { StatusCards } from './components/StatusCards';
@@ -40,7 +39,6 @@ export const App: React.FC = () => {
   const [isCheckingSpecs, setIsCheckingSpecs] = useState(false);
   const [isCreating, setIsCreating] = useState(false);
   const [creationProgress, setCreationProgress] = useState<string | undefined>();
-  const [isTesting, setIsTesting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
   const appendLog = (msg: string) => {
@@ -236,35 +234,6 @@ export const App: React.FC = () => {
     }
   };
 
-  // Handle Real GPU Test
-  const handleTestGpu = async () => {
-    try {
-      setError(null);
-      setIsTesting(true);
-      setGpuResult(null);
-      appendLog('بدء تشغيل اختبار CUDA على بيئة Colab الفعلية عبر Jupyter WebSocket...');
-      appendLog('تنفيذ كود التحقق من PyTorch و Tesla T4...');
-
-      const res = await testGpu(activeRuntime?.name);
-      setGpuResult(res.result);
-
-      if (res.result.raw_output) {
-        appendLog(`[مخرجات Python]:\n${res.result.raw_output}`);
-      }
-
-      if (res.result.verified) {
-        appendLog(`[نجاح تام]: تم تأكيد عمل بطاقة ${res.result.gpu_name} بذاكرة ${res.result.gpu_memory_gb} GB!`);
-      } else {
-        appendLog(`[فشل]: لم يتم التحقق بنجاح: ${res.result.error || 'معايير T4 غير مستوفاة'}`);
-      }
-    } catch (e: any) {
-      setError(e.message);
-      appendLog(`[خطأ أثناء اختبار GPU]: ${e.message}`);
-    } finally {
-      setIsTesting(false);
-    }
-  };
-
   // Handle Delete Runtime
   const handleDeleteRuntime = async () => {
     if (!activeRuntime?.name) return;
@@ -313,12 +282,10 @@ export const App: React.FC = () => {
           t4Eligible={specsData?.t4Eligible ?? false}
           isCheckingSpecs={isCheckingSpecs}
           isCreating={isCreating}
-          isTesting={isTesting}
           isDeleting={isDeleting}
           activeRuntime={activeRuntime}
           onCheckSpecs={handleCheckSpecs}
           onCreateRuntime={handleCreateRuntime}
-          onTestGpu={handleTestGpu}
           onDeleteRuntime={handleDeleteRuntime}
           creationProgress={creationProgress}
         />
