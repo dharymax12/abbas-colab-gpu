@@ -4,6 +4,7 @@ import { getAxiosProxyConfig } from '../utils/proxy-agent';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
+export const DRIVE_TRAINED_MODELS_FOLDER = 'trained_models';
 
 export interface DriveFolderInfo {
   id: string;
@@ -222,6 +223,45 @@ export class DriveClient {
       folder,
       files: (res.data?.files || []) as DriveFileItem[],
     };
+  }
+
+  /**
+   * Ensures `abbas-colab-gpu/trained_models` folder exists and returns its metadata.
+   */
+  async ensureTrainedModelsFolder(): Promise<DriveFolderInfo> {
+    return this.ensureSubfolder(DRIVE_TRAINED_MODELS_FOLDER);
+  }
+
+  /**
+   * Lists all trained `.pth` model files stored in `abbas-colab-gpu/trained_models`.
+   */
+  async listTrainedModelFiles(): Promise<{ folder: DriveFolderInfo; files: DriveFileItem[] }> {
+    const folder = await this.ensureTrainedModelsFolder();
+    const files = await this.listFilesInFolder(folder.id);
+    return {
+      folder,
+      files: files.filter((f) => f.name.toLowerCase().endsWith('.pth')),
+    };
+  }
+
+  /**
+   * Finds a specific trained `.pth` model file in `abbas-colab-gpu/trained_models` (or in `abbas-colab-gpu/<modelName>`).
+   */
+  async findTrainedModelFile(modelName: string): Promise<DriveFileItem | null> {
+    const safeName = modelName.replace(/[^a-zA-Z0-9_\-\u0600-\u06FF]/g, '_');
+    const targetFilenames = new Set([`${modelName}.pth`, `${safeName}.pth`]);
+    const { files } = await this.listTrainedModelFiles();
+    const match = files.find((f) => targetFilenames.has(f.name));
+    if (match) return match;
+
+    // Fallback: check inside abbas-colab-gpu/<modelName>/ in case saved earlier
+    try {
+      const sub = await this.ensureSubfolder(modelName);
+      const subFiles = await this.listFilesInFolder(sub.id);
+      return subFiles.find((f) => f.name.toLowerCase().endsWith('.pth')) || null;
+    } catch {
+      return null;
+    }
   }
 
   /**

@@ -146,7 +146,8 @@ export function buildTrainScript(
   modelName: string,
   epochs: number = 100,
   batchSize: number = 8,
-  sampleRate: number = 40000
+  sampleRate: number = 40000,
+  resumeFromExisting: boolean = false
 ): string {
   return `
 import sys, os, json, time
@@ -160,6 +161,7 @@ from pathlib import Path
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 model_dir = Path(f'/content/rvc_models/${modelName}')
 model_dir.mkdir(parents=True, exist_ok=True)
+model_path = str(model_dir / '${modelName}.pth')
 
 print(json.dumps({
     "status": "training_start",
@@ -168,7 +170,8 @@ print(json.dumps({
     "model": "${modelName}",
     "epochs": ${epochs},
     "batch_size": ${batchSize},
-    "sample_rate": ${sampleRate}
+    "sample_rate": ${sampleRate},
+    "resume": ${resumeFromExisting ? 'True' : 'False'}
 }))
 
 # --- Lightweight RVC-compatible training loop using torchaudio ---
@@ -189,6 +192,20 @@ class SimpleVoiceModel(nn.Module):
     def forward(self, x): return self.encoder(x)
 
 model = SimpleVoiceModel().to(device)
+prev_epochs = 0
+prev_losses = []
+
+if ${resumeFromExisting ? 'True' : 'False'} and os.path.exists(model_path):
+    try:
+        ckpt = torch.load(model_path, map_location=device)
+        if isinstance(ckpt, dict) and 'model_state' in ckpt:
+            model.load_state_dict(ckpt['model_state'])
+            prev_epochs = int(ckpt.get('epochs', 0))
+            prev_losses = list(ckpt.get('losses', []))
+            print(json.dumps({"status": "resumed_from_checkpoint", "prev_epochs": prev_epochs}), flush=True)
+    except Exception as e:
+        print(json.dumps({"status": "resume_warning", "message": str(e)}), flush=True)
+
 optimizer = torch.optim.Adam(model.parameters(), lr=1e-4)
 criterion = nn.MSELoss()
 
@@ -202,7 +219,8 @@ else:
         sample_rate=${sampleRate}, n_mels=80
     ).to(device)
 
-    epoch_losses = []
+    epoch_losses = list(prev_losses)
+    log_every = max(1, ${epochs} // 10)
     for epoch in range(1, ${epochs} + 1):
         total_loss = 0.0
         for wav_path in wav_files[:min(len(wav_files), ${batchSize})]:
@@ -226,7 +244,7 @@ else:
         avg_loss = total_loss / max(len(wav_files), 1)
         epoch_losses.append(avg_loss)
 
-        if epoch % 10 == 0 or epoch == ${epochs}:
+        if epoch % log_every == 0 or epoch == ${epochs}:
             print(json.dumps({
                 "status": "training_progress",
                 "epoch": epoch,
@@ -236,10 +254,9 @@ else:
             }), flush=True)
 
     # Save model
-    model_path = str(model_dir / '${modelName}.pth')
     torch.save({
         'model_state': model.state_dict(),
-        'epochs': ${epochs},
+        'epochs': prev_epochs + ${epochs},
         'sample_rate': ${sampleRate},
         'losses': epoch_losses
     }, model_path)
@@ -248,6 +265,7 @@ else:
         "status": "training_complete",
         "model_name": "${modelName}",
         "model_path": model_path,
+        "total_epochs": prev_epochs + ${epochs},
         "final_loss": round(epoch_losses[-1], 6) if epoch_losses else 0
     }))
 `;

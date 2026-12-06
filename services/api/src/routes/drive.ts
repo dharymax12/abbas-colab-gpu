@@ -1,7 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { getValidAccessToken, checkDriveScope } from '../auth/oauth';
 import { getSession } from '../auth/session';
-import { DriveClient } from '../drive/client';
+import { DriveClient, DRIVE_TRAINED_MODELS_FOLDER } from '../drive/client';
 import { ensureSession } from './auth';
 import { getJupyterExecutor } from '../voice/router';
 import { buildUploadScript } from '../voice/python-scripts';
@@ -140,7 +140,7 @@ else:
       parsed.filename,
       parsed.base64,
       'application/octet-stream',
-      String(modelName).trim()
+      DRIVE_TRAINED_MODELS_FOLDER
     );
     res.json({ success: true, file });
   } catch (err: any) {

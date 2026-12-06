@@ -1,4 +1,4 @@
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
   Mic, Upload, Play, Download,
   Loader2, CheckCircle2, AlertTriangle, Settings,
@@ -52,6 +52,9 @@ interface VoiceModel {
   has_model: boolean;
   training_slices: number;
   model_file: string | null;
+  in_colab?: boolean;
+  in_drive?: boolean;
+  drive_file_id?: string;
 }
 
 interface DriveFile {
@@ -115,9 +118,15 @@ const SetupTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
 };
 
 // ─── Tab: Train ────────────────────────────────────────────────
-const TrainTab: React.FC<{ onLog: (m: string) => void; onTrained: () => Promise<void> }> = ({ onLog, onTrained }) => {
+const TrainTab: React.FC<{
+  onLog: (m: string) => void;
+  onTrained: () => Promise<void>;
+  initialModelName?: string;
+  initialResume?: boolean;
+}> = ({ onLog, onTrained, initialModelName = '', initialResume = false }) => {
   const [sourceMode, setSourceMode] = useState<'local' | 'drive'>('local');
-  const [modelName, setModelName] = useState('');
+  const [modelName, setModelName] = useState(initialModelName);
+  const [resumeExisting, setResumeExisting] = useState(initialResume);
   const [epochs, setEpochs] = useState(100);
   const [file, setFile] = useState<File | null>(null);
   const [driveFolders, setDriveFolders] = useState<{ id: string; name: string }[]>([]);
@@ -127,6 +136,11 @@ const TrainTab: React.FC<{ onLog: (m: string) => void; onTrained: () => Promise<
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (initialModelName) setModelName(initialModelName);
+    setResumeExisting(initialResume);
+  }, [initialModelName, initialResume]);
 
   const fetchDriveFolders = async () => {
     setLoadingFolders(true);
@@ -199,13 +213,18 @@ const TrainTab: React.FC<{ onLog: (m: string) => void; onTrained: () => Promise<
       setPhase('training'); setProgress(30);
       onLog(`🚀 بدء تدريب نموذج "${cleanModelName}" على T4 GPU…`);
       const trainRes = await apiPost('/voice/train', {
-        modelName: cleanModelName, epochs, batchSize: 8
+        modelName: cleanModelName, epochs, batchSize: 8, resumeFromExisting: resumeExisting
       });
 
       if (trainRes.success) {
         setPhase('done'); setProgress(100);
         const loss = trainRes.finalStatus?.final_loss;
         onLog(`✅ اكتمل التدريب! النموذج: ${cleanModelName}.pth | الخسارة النهائية: ${loss}`);
+        if (trainRes.driveSaved) {
+          onLog(`☁️ تم حفظ النموذج المدرّب تلقائياً في Google Drive (${trainRes.driveFolder}/${cleanModelName}.pth)`);
+        } else if (trainRes.driveError) {
+          onLog(`⚠️ تعذر الحفظ التلقائي للنموذج في Drive: ${trainRes.driveError}`);
+        }
         await onTrained();
       } else {
         throw new Error(trainRes.finalStatus?.error || trainRes.stderr || 'فشل التدريب');
@@ -268,6 +287,16 @@ const TrainTab: React.FC<{ onLog: (m: string) => void; onTrained: () => Promise<
           />
         </div>
       </div>
+
+      <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none">
+        <input
+          type="checkbox"
+          checked={resumeExisting}
+          onChange={e => setResumeExisting(e.target.checked)}
+          className="rounded border-slate-600 bg-slate-800 accent-indigo-500"
+        />
+        تطوير / استكمال التدريب على أوزان النموذج المحفوظ مسبقاً (إذا وُجد بنفس الاسم في Drive أو Colab)
+      </label>
 
       {sourceMode === 'local' ? (
         <div>
@@ -367,8 +396,23 @@ const TrainTab: React.FC<{ onLog: (m: string) => void; onTrained: () => Promise<
 };
 
 // ─── Tab: Infer ────────────────────────────────────────────────
-const InferTab: React.FC<{ models: VoiceModel[]; onLog: (m: string) => void }> = ({ models, onLog }) => {
-  const [selectedModel, setSelectedModel] = useState('');
+const InferTab: React.FC<{
+  models: VoiceModel[];
+  initialModel?: string;
+  onRefreshModels: () => Promise<void>;
+  onLog: (m: string) => void;
+}> = ({ models, initialModel = '', onRefreshModels, onLog }) => {
+  const [selectedModel, setSelectedModel] = useState(initialModel);
+  const [refreshing, setRefreshing] = useState(false);
+
+  useEffect(() => {
+    if (initialModel) setSelectedModel(initialModel);
+  }, [initialModel]);
+
+  const handleRefreshList = async () => {
+    setRefreshing(true);
+    try { await onRefreshModels(); } finally { setRefreshing(false); }
+  };
   const [pitch, setPitch] = useState(0);
   const [file, setFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
@@ -423,14 +467,27 @@ const InferTab: React.FC<{ models: VoiceModel[]; onLog: (m: string) => void }> =
     <div className="space-y-4">
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
-          <label className="block text-xs text-slate-400 mb-1">اختر النموذج المدرّب</label>
+          <div className="flex items-center justify-between mb-1">
+            <label className="block text-xs text-slate-400">اختر النموذج المدرّب</label>
+            <button
+              type="button"
+              onClick={handleRefreshList}
+              disabled={refreshing}
+              className="text-xs text-indigo-400 hover:text-indigo-300 flex items-center gap-1 cursor-pointer"
+            >
+              {refreshing && <Loader2 className="w-3 h-3 animate-spin" />}
+              تحديث النماذج
+            </button>
+          </div>
           <select
             value={selectedModel} onChange={e => setSelectedModel(e.target.value)}
             className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
           >
             <option value="">— اختر نموذجاً —</option>
-            {models.filter(m => m.has_model).map(m => (
-              <option key={m.name} value={m.name}>{m.name}</option>
+            {models.filter(m => m.has_model || m.in_drive).map(m => (
+              <option key={m.name} value={m.name}>
+                {m.name} {m.in_drive && !m.in_colab ? '(من Google Drive)' : m.in_drive ? '(Colab + Drive)' : '(Colab)'}
+              </option>
             ))}
           </select>
         </div>
@@ -495,8 +552,10 @@ const InferTab: React.FC<{ models: VoiceModel[]; onLog: (m: string) => void }> =
 const ModelsTab: React.FC<{
   models: VoiceModel[];
   onRefresh: () => Promise<void>;
+  onSelectForInfer: (modelName: string) => void;
+  onSelectForImprove: (modelName: string) => void;
   onLog: (m: string) => void;
-}> = ({ models, onRefresh, onLog }) => {
+}> = ({ models, onRefresh, onSelectForInfer, onSelectForImprove, onLog }) => {
   const [loading, setLoading] = useState(false);
   const [savingModel, setSavingModel] = useState<string | null>(null);
 
@@ -509,10 +568,11 @@ const ModelsTab: React.FC<{
 
   const saveModelToDrive = async (modelName: string) => {
     setSavingModel(modelName);
-    onLog(`☁️ جاري حفظ نموذج "${modelName}" إلى Google Drive (abbas-colab-gpu)…`);
+    onLog(`☁️ جاري حفظ نموذج "${modelName}" إلى Google Drive (abbas-colab-gpu/trained_models)…`);
     try {
       const res = await apiPost('/drive/save-model', { modelName });
-      onLog(`✅ تم حفظ ${res.file?.name || modelName} في Google Drive!`);
+      onLog(`✅ تم حفظ ${res.file?.name || modelName} في Google Drive/trained_models!`);
+      await onRefresh();
     } catch (e: any) {
       onLog(`❌ فشل حفظ النموذج في Drive: ${e.message}`);
     } finally {
@@ -522,12 +582,17 @@ const ModelsTab: React.FC<{
 
   return (
     <div className="space-y-4">
-      <button onClick={refresh} disabled={loading}
-        className="flex items-center gap-2 bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-xl text-sm cursor-pointer transition-all"
-      >
-        {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <List className="w-4 h-4" />}
-        تحديث قائمة النماذج
-      </button>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button onClick={refresh} disabled={loading}
+          className="flex items-center gap-2 bg-slate-700 hover:bg-slate-600 text-white px-4 py-2 rounded-xl text-sm cursor-pointer transition-all"
+        >
+          {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <List className="w-4 h-4" />}
+          تحديث قائمة النماذج
+        </button>
+        <span className="text-xs text-slate-400">
+          يتم حفظ النماذج المدرّبة تلقائياً في Google Drive داخل <span className="font-mono text-indigo-300">abbas-colab-gpu/trained_models</span>
+        </span>
+      </div>
 
       {models.length === 0 && !loading && (
         <p className="text-slate-500 text-sm text-center py-6">لا توجد نماذج مدرّبة بعد</p>
@@ -535,16 +600,46 @@ const ModelsTab: React.FC<{
 
       <div className="space-y-2">
         {models.map(m => (
-          <div key={m.name} className="bg-slate-800 border border-slate-700 rounded-xl p-4 flex items-center justify-between gap-3">
+          <div key={m.name} className="bg-slate-800 border border-slate-700 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
             <div>
-              <p className="text-white font-medium">{m.name}</p>
-              <p className="text-xs text-slate-400 mt-0.5">
-                {m.has_model ? `✅ نموذج: ${m.model_file}` : '⏳ لم يكتمل التدريب'}
-                {' · '}{m.training_slices} شريحة تدريب
+              <div className="flex items-center gap-2 flex-wrap">
+                <p className="text-white font-medium">{m.name}</p>
+                {m.in_drive && (
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30">
+                    محفوظ في Drive
+                  </span>
+                )}
+                {m.in_colab && (
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                    جاهز في Colab
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-400 mt-1">
+                {m.has_model ? `✅ ملف: ${m.model_file}` : '⏳ لم يكتمل التدريب'}
+                {m.training_slices > 0 ? ` · ${m.training_slices} شريحة تدريب` : ''}
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {m.has_model && (
+                <>
+                  <button
+                    onClick={() => onSelectForInfer(m.name)}
+                    className="flex items-center gap-1.5 bg-emerald-600/80 hover:bg-emerald-600 text-white px-3 py-1.5 rounded-lg text-xs cursor-pointer transition-all"
+                  >
+                    <Wand2 className="w-3.5 h-3.5" />
+                    محاكاة الصوت
+                  </button>
+                  <button
+                    onClick={() => onSelectForImprove(m.name)}
+                    className="flex items-center gap-1.5 bg-amber-600/80 hover:bg-amber-600 text-white px-3 py-1.5 rounded-lg text-xs cursor-pointer transition-all"
+                  >
+                    <Mic className="w-3.5 h-3.5" />
+                    تطوير النموذج
+                  </button>
+                </>
+              )}
+              {m.in_colab && !m.in_drive && (
                 <button
                   onClick={() => saveModelToDrive(m.name)}
                   disabled={savingModel === m.name}
@@ -554,7 +649,6 @@ const ModelsTab: React.FC<{
                   حفظ في Drive
                 </button>
               )}
-              {m.has_model && <CheckCircle2 className="w-5 h-5 text-emerald-400" />}
             </div>
           </div>
         ))}
@@ -735,6 +829,9 @@ interface VoiceStudioProps {
 export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRuntime }) => {
   const [activeTab, setActiveTab] = useState<TabId>('setup');
   const [models, setModels] = useState<VoiceModel[]>([]);
+  const [inferModelName, setInferModelName] = useState('');
+  const [trainModelName, setTrainModelName] = useState('');
+  const [trainResume, setTrainResume] = useState(false);
   const [consoleLogs, setConsoleLogs] = useState<string[]>([]);
   const [collapsed, setCollapsed] = useState(false);
 
@@ -752,6 +849,31 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
       appendLog(`❌ ${e.message}`);
     }
   }, [appendLog]);
+
+  // Auto-load trained models on mount and when switching to models/infer tabs
+  useEffect(() => {
+    if (authenticated && hasRuntime) {
+      refreshModels();
+    }
+  }, [authenticated, hasRuntime, refreshModels]);
+
+  const handleTabChange = (tabId: TabId) => {
+    setActiveTab(tabId);
+    if (tabId === 'models' || tabId === 'infer') {
+      refreshModels();
+    }
+  };
+
+  const handleSelectForInfer = (name: string) => {
+    setInferModelName(name);
+    setActiveTab('infer');
+  };
+
+  const handleSelectForImprove = (name: string) => {
+    setTrainModelName(name);
+    setTrainResume(true);
+    setActiveTab('train');
+  };
 
   if (!authenticated || !hasRuntime) {
     return (
@@ -793,7 +915,7 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
       {/* Tabs */}
       <div className="flex flex-wrap border-b border-slate-800">
         {tabs.map(t => (
-          <button key={t.id} onClick={() => setActiveTab(t.id)}
+          <button key={t.id} onClick={() => handleTabChange(t.id)}
             className={`flex items-center gap-1.5 px-4 py-3 text-sm font-medium transition-colors cursor-pointer
               ${activeTab === t.id
                 ? 'text-indigo-400 border-b-2 border-indigo-500 bg-indigo-500/5'
@@ -807,9 +929,31 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
       {/* Tab content */}
       <div className="p-5">
         {activeTab === 'setup' && <SetupTab onLog={appendLog} />}
-        {activeTab === 'train' && <TrainTab onLog={appendLog} onTrained={refreshModels} />}
-        {activeTab === 'infer' && <InferTab models={models} onLog={appendLog} />}
-        {activeTab === 'models' && <ModelsTab models={models} onRefresh={refreshModels} onLog={appendLog} />}
+        {activeTab === 'train' && (
+          <TrainTab
+            onLog={appendLog}
+            onTrained={refreshModels}
+            initialModelName={trainModelName}
+            initialResume={trainResume}
+          />
+        )}
+        {activeTab === 'infer' && (
+          <InferTab
+            models={models}
+            initialModel={inferModelName}
+            onRefreshModels={refreshModels}
+            onLog={appendLog}
+          />
+        )}
+        {activeTab === 'models' && (
+          <ModelsTab
+            models={models}
+            onRefresh={refreshModels}
+            onSelectForInfer={handleSelectForInfer}
+            onSelectForImprove={handleSelectForImprove}
+            onLog={appendLog}
+          />
+        )}
         {activeTab === 'drive' && <DriveTab onLog={appendLog} onModelsChanged={refreshModels} />}
       </div>
 

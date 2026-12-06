@@ -64,14 +64,132 @@ export async function getJupyterExecutor(req: Request): Promise<{ executor: Jupy
   return { executor, kernelId };
 }
 
-/** Extract first JSON object from Python stdout */
+/** Extract last valid JSON object from Python stdout (supports nested objects/arrays) */
 function extractJson(stdout: string): any {
-  const matches = stdout.match(/\{[\s\S]*?\}/g);
-  if (!matches) return null;
-  for (let i = matches.length - 1; i >= 0; i--) {
-    try { return JSON.parse(matches[i]); } catch {}
+  const lines = stdout.trim().split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trim();
+    if (line.startsWith('{') && line.endsWith('}')) {
+      try { return JSON.parse(line); } catch {}
+    }
+  }
+  const firstBrace = stdout.indexOf('{');
+  const lastBrace = stdout.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    try { return JSON.parse(stdout.slice(firstBrace, lastBrace + 1)); } catch {}
   }
   return null;
+}
+
+/**
+ * Automatically uploads `/content/rvc_models/<modelName>/<modelName>.pth` from Colab
+ * directly into Google Drive `abbas-colab-gpu/trained_models/`.
+ */
+async function uploadModelFromColabToDrive(
+  executor: JupyterExecutor,
+  kernelId: string,
+  sessionId: string,
+  modelName: string
+): Promise<{ saved: boolean; fileId?: string; folderPath: string; error?: string }> {
+  const folderPath = 'abbas-colab-gpu/trained_models';
+  const session = getSession(sessionId);
+  if (!checkDriveScope(session?.scope)) {
+    return { saved: false, folderPath, error: 'لم يتم منح صلاحية Google Drive' };
+  }
+
+  const accessToken = await getValidAccessToken(sessionId);
+  const drive = new DriveClient(accessToken);
+  const folder = await drive.ensureTrainedModelsFolder();
+  const existing = await drive.findTrainedModelFile(modelName).catch(() => null);
+  const existingFileId = existing?.id || '';
+
+  const colabUploadScript = `
+import os, json, uuid, urllib.request
+
+model_path = "/content/rvc_models/${modelName}/${modelName}.pth"
+if not os.path.exists(model_path):
+    print(json.dumps({"error": "Model file missing in Colab"}), flush=True)
+else:
+    with open(model_path, "rb") as f:
+        file_bytes = f.read()
+
+    boundary = f"abbas_model_{uuid.uuid4().hex}"
+    existing_id = ${JSON.stringify(existingFileId)}
+    metadata = {"name": "${modelName}.pth"}
+    if not existing_id:
+        metadata["parents"] = [${JSON.stringify(folder.id)}]
+
+    part1 = (
+        f"--{boundary}\\r\\nContent-Type: application/json; charset=UTF-8\\r\\n\\r\\n"
+        + json.dumps(metadata)
+        + f"\\r\\n--{boundary}\\r\\nContent-Type: application/octet-stream\\r\\n\\r\\n"
+    ).encode("utf-8")
+    part3 = f"\\r\\n--{boundary}--".encode("utf-8")
+    body = part1 + file_bytes + part3
+
+    if existing_id:
+        url = f"https://www.googleapis.com/upload/drive/v3/files/{existing_id}?uploadType=multipart&fields=id,name,size"
+        method = "PATCH"
+    else:
+        url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size"
+        method = "POST"
+
+    req = urllib.request.Request(url, data=body, method=method, headers={
+        "Authorization": "Bearer " + ${JSON.stringify(accessToken)},
+        "Content-Type": f"multipart/related; boundary={boundary}",
+        "Content-Length": str(len(body)),
+    })
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        res_data = json.loads(resp.read().decode("utf-8"))
+    print(json.dumps({"uploaded": True, "id": res_data.get("id"), "name": res_data.get("name"), "size": res_data.get("size")}), flush=True)
+`;
+
+  const execRes = await executor.executeCode(kernelId, colabUploadScript, undefined, 180000);
+  const parsed = extractJson(execRes.stdout);
+  if (parsed?.uploaded) {
+    return { saved: true, fileId: parsed.id, folderPath };
+  }
+  return { saved: false, folderPath, error: parsed?.error || execRes.stderr || 'تعذر رفع النموذج إلى Drive' };
+}
+
+/**
+ * Ensures `/content/rvc_models/<modelName>/<modelName>.pth` exists in the active Colab runtime.
+ * If missing locally in Colab, downloads it automatically from Google Drive `trained_models`.
+ */
+async function ensureModelInColab(
+  executor: JupyterExecutor,
+  kernelId: string,
+  sessionId: string,
+  modelName: string
+): Promise<boolean> {
+  const checkRes = await executor.executeCode(
+    kernelId,
+    `import os, json\nprint(json.dumps({"exists": os.path.exists("/content/rvc_models/${modelName}/${modelName}.pth")}))`
+  );
+  const check = extractJson(checkRes.stdout);
+  if (check?.exists) return true;
+
+  const session = getSession(sessionId);
+  if (!checkDriveScope(session?.scope)) return false;
+
+  const accessToken = await getValidAccessToken(sessionId);
+  const drive = new DriveClient(accessToken);
+  const driveFile = await drive.findTrainedModelFile(modelName);
+  if (!driveFile) return false;
+
+  const pullScript = `
+import os, json, shutil, urllib.request
+os.makedirs("/content/rvc_models/${modelName}", exist_ok=True)
+dest = "/content/rvc_models/${modelName}/${modelName}.pth"
+url = f"https://www.googleapis.com/drive/v3/files/${driveFile.id}?alt=media"
+req = urllib.request.Request(url, headers={"Authorization": "Bearer " + ${JSON.stringify(accessToken)}})
+with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as out:
+    shutil.copyfileobj(resp, out)
+print(json.dumps({"restored": True, "size": os.path.getsize(dest)}))
+`;
+  const pullRes = await executor.executeCode(kernelId, pullScript, undefined, 180000);
+  const pulled = extractJson(pullRes.stdout);
+  return Boolean(pulled?.restored);
 }
 
 /**
@@ -192,11 +310,18 @@ voiceRouter.post('/preprocess', ensureSession, async (req: Request, res: Respons
  */
 voiceRouter.post('/train', ensureSession, async (req: Request, res: Response) => {
   try {
-    const { modelName, epochs = 100, batchSize = 8, sampleRate = 40000 } = req.body;
+    const { modelName, epochs = 100, batchSize = 8, sampleRate = 40000, resumeFromExisting = false } = req.body;
     if (!modelName) return res.status(400).json({ error: 'MISSING_MODEL_NAME' });
 
+    const cleanModelName = String(modelName).trim();
+    const sessionId = (req as any).sessionId;
     const { executor, kernelId } = await getJupyterExecutor(req);
-    const script = buildTrainScript(modelName, epochs, batchSize, sampleRate);
+
+    if (resumeFromExisting) {
+      await ensureModelInColab(executor, kernelId, sessionId, cleanModelName).catch(() => false);
+    }
+
+    const script = buildTrainScript(cleanModelName, epochs, batchSize, sampleRate, Boolean(resumeFromExisting));
 
     const logs: string[] = [];
     const result = await executor.executeCode(kernelId, script, (log) => {
@@ -211,14 +336,31 @@ voiceRouter.post('/train', ensureSession, async (req: Request, res: Response) =>
       .filter(Boolean);
 
     const lastStatus = progressLines[progressLines.length - 1];
+    const trainSuccess = result.status === 'ok' && lastStatus?.status === 'training_complete';
+
+    let driveInfo: { saved: boolean; fileId?: string; folderPath: string; error?: string } = {
+      saved: false,
+      folderPath: 'abbas-colab-gpu/trained_models',
+    };
+    if (trainSuccess) {
+      driveInfo = await uploadModelFromColabToDrive(executor, kernelId, sessionId, cleanModelName).catch((err: any) => ({
+        saved: false,
+        folderPath: 'abbas-colab-gpu/trained_models',
+        error: err.message,
+      }));
+    }
 
     res.json({
-      success: result.status === 'ok' && lastStatus?.status === 'training_complete',
-      modelName,
+      success: trainSuccess,
+      modelName: cleanModelName,
       finalStatus: lastStatus,
       progress: progressLines,
       stdout: result.stdout,
       stderr: result.stderr,
+      driveSaved: driveInfo.saved,
+      driveFileId: driveInfo.fileId,
+      driveFolder: driveInfo.folderPath,
+      driveError: driveInfo.error,
     });
   } catch (err: any) {
     res.status(500).json({ error: 'TRAIN_FAILED', message: err.message });
@@ -227,7 +369,7 @@ voiceRouter.post('/train', ensureSession, async (req: Request, res: Response) =>
 
 /**
  * POST /api/voice/infer
- * Run voice conversion using a trained model
+ * Run voice conversion using a trained model (auto-loads from Google Drive if needed)
  * Body: { modelName, inputBase64, inputFilename, pitch? }
  */
 voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) => {
@@ -237,20 +379,31 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
       return res.status(400).json({ error: 'MISSING_FIELDS', message: 'modelName و inputBase64 مطلوبان' });
     }
 
+    const cleanModelName = String(modelName).trim();
+    const sessionId = (req as any).sessionId;
     const { executor, kernelId } = await getJupyterExecutor(req);
+
+    // Ensure model weights exist in Colab (auto-restore from Drive if trained in a prior session)
+    const modelReady = await ensureModelInColab(executor, kernelId, sessionId, cleanModelName);
+    if (!modelReady) {
+      return res.status(404).json({
+        error: 'MODEL_NOT_FOUND',
+        message: `لم يتم العثور على النموذج "${cleanModelName}" في Colab أو Google Drive`,
+      });
+    }
 
     // 1. Upload the input audio
     const uploadScript = buildUploadScript(inputFilename, inputBase64, 'infer');
-    await executor.executeCode(kernelId, uploadScript);
+    await executor.executeCode(kernelId, uploadScript, undefined, 300000);
 
     // 2. Run inference
     const inferScript = buildInferScript(
-      modelName,
+      cleanModelName,
       `/content/rvc_input/${inputFilename}`,
       pitch,
       '/content/rvc_output/converted.wav'
     );
-    const result = await executor.executeCode(kernelId, inferScript);
+    const result = await executor.executeCode(kernelId, inferScript, undefined, 300000);
     const parsed = extractJson(result.stdout);
 
     if (!parsed || parsed.error) {
@@ -264,7 +417,7 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
     // Return audio as base64 — never expose proxy token
     res.json({
       success: true,
-      modelName,
+      modelName: cleanModelName,
       audioBase64: parsed.audio_base64,
       sampleRate: parsed.sample_rate,
       fileSizeKb: parsed.file_size_kb,
@@ -276,14 +429,77 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
 
 /**
  * GET /api/voice/models
- * List trained models available on the Colab runtime
+ * List trained models from both the active Colab runtime and Google Drive (`abbas-colab-gpu/trained_models`)
  */
 voiceRouter.get('/models', ensureSession, async (req: Request, res: Response) => {
   try {
-    const { executor, kernelId } = await getJupyterExecutor(req);
-    const result = await executor.executeCode(kernelId, LIST_MODELS_SCRIPT);
-    const parsed = extractJson(result.stdout);
-    res.json({ success: true, models: parsed?.models || [] });
+    const sessionId = (req as any).sessionId;
+    const session = getSession(sessionId);
+
+    // 1. Query Colab local models (non-fatal if Colab runtime is temporarily unavailable)
+    let colabModels: any[] = [];
+    try {
+      const { executor, kernelId } = await getJupyterExecutor(req);
+      const result = await executor.executeCode(kernelId, LIST_MODELS_SCRIPT);
+      const parsed = extractJson(result.stdout);
+      colabModels = Array.isArray(parsed?.models) ? parsed.models : [];
+    } catch (colabErr: any) {
+      console.warn('[Voice /models] Colab list warning:', colabErr.message);
+    }
+
+    // 2. Query Google Drive `abbas-colab-gpu/trained_models`
+    let driveFiles: any[] = [];
+    if (checkDriveScope(session?.scope)) {
+      try {
+        const accessToken = await getValidAccessToken(sessionId);
+        const drive = new DriveClient(accessToken);
+        const listed = await drive.listTrainedModelFiles();
+        driveFiles = listed.files;
+      } catch (driveErr: any) {
+        console.warn('[Voice /models] Drive list warning:', driveErr.message);
+      }
+    }
+
+    // 3. Merge by model name
+    const mergedMap = new Map<string, any>();
+
+    for (const m of colabModels) {
+      mergedMap.set(m.name, {
+        name: m.name,
+        has_model: Boolean(m.has_model),
+        training_slices: m.training_slices || 0,
+        model_file: m.model_file || null,
+        in_colab: Boolean(m.has_model),
+        in_drive: false,
+      });
+    }
+
+    for (const f of driveFiles) {
+      const name = String(f.name).replace(/\.pth$/i, '');
+      const existing = mergedMap.get(name);
+      if (existing) {
+        existing.has_model = true;
+        existing.in_drive = true;
+        existing.drive_file_id = f.id;
+        existing.drive_size = f.size;
+        existing.drive_modified_time = f.modifiedTime;
+        if (!existing.model_file) existing.model_file = f.name;
+      } else {
+        mergedMap.set(name, {
+          name,
+          has_model: true,
+          training_slices: 0,
+          model_file: f.name,
+          in_colab: false,
+          in_drive: true,
+          drive_file_id: f.id,
+          drive_size: f.size,
+          drive_modified_time: f.modifiedTime,
+        });
+      }
+    }
+
+    res.json({ success: true, models: Array.from(mergedMap.values()) });
   } catch (err: any) {
     res.status(500).json({ error: 'MODELS_FETCH_FAILED', message: err.message });
   }
