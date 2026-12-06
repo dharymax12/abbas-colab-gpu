@@ -78,8 +78,8 @@ const SetupTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
       const res = await apiPost('/voice/setup', {});
       if (res.success) { setDone(true); onLog('✅ تم تثبيت مكتبات RVC بنجاح!'); }
       else {
-        const errDetails = res.stderr || res.stdout || res.message || 'فشل التثبيت';
-        setError(errDetails);
+        const errDetails = [res.stderr, res.stdout].filter(Boolean).join('\n') || res.message || 'فشل التثبيت';
+        setError(res.stderr || res.stdout || res.message || 'فشل التثبيت');
         onLog(`❌ ${errDetails}`);
       }
     } catch (e: any) { setError(e.message); onLog(`❌ ${e.message}`); }

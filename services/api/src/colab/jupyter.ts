@@ -28,25 +28,32 @@ export class JupyterExecutor {
   }
 
   /**
-   * Creates a new Jupyter kernel or reuses an existing active kernel
+   * Creates a new Jupyter kernel or reuses an existing active kernel.
    * Retries on transient 404/502/503/504 while Colab proxy finishes warming up.
    */
-  async getOrCreateKernel(): Promise<string> {
+  async getOrCreateKernel(forceNew: boolean = false): Promise<string> {
     const maxAttempts = 7;
     const delays = [3000, 4000, 5000, 6000, 8000, 10000];
     let lastErr: any;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
-        // 1. Try listing active kernels — allow up to 60 s for a cold Colab runtime
-        const listRes = await axios.get(`${this.baseUrl}/api/kernels`, {
-          headers: this.authHeaders,
-          timeout: 60000,
-          ...getAxiosProxyConfig(),
-        });
+        if (!forceNew) {
+          // 1. Try listing active healthy kernels — allow up to 60 s for a cold Colab runtime
+          const listRes = await axios.get(`${this.baseUrl}/api/kernels`, {
+            headers: this.authHeaders,
+            timeout: 60000,
+            ...getAxiosProxyConfig(),
+          });
 
-        if (Array.isArray(listRes.data) && listRes.data.length > 0) {
-          return listRes.data[0].id;
+          if (Array.isArray(listRes.data) && listRes.data.length > 0) {
+            const healthy = listRes.data.find(
+              (k: any) => k?.id && k.execution_state !== 'dead' && k.execution_state !== 'restarting'
+            );
+            if (healthy) {
+              return healthy.id;
+            }
+          }
         }
 
         // 2. Create new kernel
@@ -77,9 +84,21 @@ export class JupyterExecutor {
     );
   }
 
+  /** Best-effort delete a broken kernel and create a brand-new one */
+  async recreateKernel(oldKernelId: string): Promise<string> {
+    await axios
+      .delete(`${this.baseUrl}/api/kernels/${encodeURIComponent(oldKernelId)}`, {
+        headers: this.authHeaders,
+        timeout: 15000,
+        ...getAxiosProxyConfig(),
+      })
+      .catch(() => {});
+    return this.getOrCreateKernel(true);
+  }
+
   /**
    * Executes Python code on the Jupyter kernel using WebSocket channels.
-   * Automatically recreates the kernel once if the WebSocket returns 404 (stale kernel).
+   * Automatically recreates a fresh kernel once on 404 or premature 1006 WebSocket closure.
    */
   async executeCode(
     kernelId: string,
@@ -95,21 +114,17 @@ export class JupyterExecutor {
   }> {
     try {
       const first = await this.executeCodeOnce(kernelId, code, onLog, timeoutMs);
-      if (first.status === 'error' && first.stderr.includes('WebSocket closed prematurely (code 1006)') && !first.stdout.trim()) {
-        console.warn(`[JupyterExecutor] WebSocket 1006 before output on kernel ${kernelId}, retrying on fresh kernel...`);
-        const newKernelId = await this.getOrCreateKernel();
+      if (first.status === 'error' && first.stderr.includes('code 1006')) {
+        console.warn(`[JupyterExecutor] WebSocket 1006 on kernel ${kernelId}, creating fresh kernel and retrying...`);
+        const newKernelId = await this.recreateKernel(kernelId);
         return await this.executeCodeOnce(newKernelId, code, onLog, timeoutMs);
       }
       return first;
     } catch (err: any) {
       if (String(err?.message || '').includes('404')) {
         console.warn(`[JupyterExecutor] Kernel ${kernelId} returned 404 on WebSocket, creating fresh kernel and retrying...`);
-        const createRes = await axios.post(
-          `${this.baseUrl}/api/kernels`,
-          { name: 'python3' },
-          { headers: this.authHeaders, timeout: 60000, ...getAxiosProxyConfig() }
-        );
-        return await this.executeCodeOnce(createRes.data.id, code, onLog, timeoutMs);
+        const newKernelId = await this.recreateKernel(kernelId);
+        return await this.executeCodeOnce(newKernelId, code, onLog, timeoutMs);
       }
       throw err;
     }
@@ -127,7 +142,10 @@ export class JupyterExecutor {
     logs: ExecutionLog[];
     status: 'ok' | 'error' | 'timeout';
   }> {
-    const wsUrl = this.baseUrl.replace(/^http/, 'ws') + `/api/kernels/${kernelId}/channels`;
+    const sessionMsgId = uuidv4();
+    const wsUrl =
+      this.baseUrl.replace(/^http/, 'ws') +
+      `/api/kernels/${kernelId}/channels?session_id=${encodeURIComponent(sessionMsgId)}`;
     const logs: ExecutionLog[] = [];
     let stdout = '';
     let stderr = '';
@@ -146,7 +164,6 @@ export class JupyterExecutor {
 
     return new Promise((resolve, reject) => {
       const msgId = uuidv4();
-      const sessionMsgId = uuidv4();
 
       const ws = new WebSocket(wsUrl, {
         headers: {
@@ -156,9 +173,51 @@ export class JupyterExecutor {
       });
 
       let completed = false;
+      let opened = false;
+      let msgCount = 0;
+      let drainTimer: ReturnType<typeof setTimeout> | null = null;
+
+      // Send standard Jupyter JSON kernel_info_request every 15s to keep proxy WS alive
+      const heartbeatTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN && !completed) {
+          try {
+            ws.send(
+              JSON.stringify({
+                header: {
+                  msg_id: uuidv4(),
+                  username: 'colab_user',
+                  session: sessionMsgId,
+                  msg_type: 'kernel_info_request',
+                  version: '5.3',
+                },
+                parent_header: {},
+                metadata: {},
+                content: {},
+                channel: 'shell',
+              })
+            );
+          } catch {}
+        }
+      }, 15000);
 
       const cleanupTimers = () => {
         clearTimeout(timeout);
+        clearInterval(heartbeatTimer);
+        if (drainTimer) clearTimeout(drainTimer);
+      };
+
+      const finishExecution = () => {
+        if (completed) return;
+        completed = true;
+        cleanupTimers();
+        try { ws.close(); } catch {}
+        resolve({
+          stdout,
+          stderr,
+          result,
+          logs,
+          status: executionStatus,
+        });
       };
 
       const timeout = setTimeout(() => {
@@ -178,6 +237,7 @@ export class JupyterExecutor {
       }, timeoutMs);
 
       ws.on('open', () => {
+        opened = true;
         appendLog('status', 'Jupyter WebSocket channel connected.');
         const executeMsg = {
           header: {
@@ -203,6 +263,7 @@ export class JupyterExecutor {
       });
 
       ws.on('message', (data: Buffer | string) => {
+        msgCount++;
         try {
           const msg = JSON.parse(data.toString());
           const msgType = msg.msg_type || msg.header?.msg_type;
@@ -229,22 +290,21 @@ export class JupyterExecutor {
             const errText = `${ename}: ${evalue}\n${traceback}`;
             stderr += errText;
             appendLog('error', errText);
+          } else if (msgType === 'execute_reply' && msg.parent_header?.msg_id === msgId) {
+            if (msg.content?.status === 'error') {
+              executionStatus = 'error';
+            }
+            // Allow 300ms for any trailing iopub stream messages before completing
+            if (!drainTimer) {
+              drainTimer = setTimeout(finishExecution, 300);
+            }
           } else if (msgType === 'status') {
             const executionState = msg.content?.execution_state;
             if (
               executionState === 'idle' &&
               msg.parent_header?.msg_id === msgId
             ) {
-              completed = true;
-              cleanupTimers();
-              ws.close();
-              resolve({
-                stdout,
-                stderr,
-                result,
-                logs,
-                status: executionStatus,
-              });
+              finishExecution();
             }
           }
         } catch (e: any) {
@@ -263,7 +323,7 @@ export class JupyterExecutor {
         cleanupTimers();
         if (!completed) {
           executionStatus = 'error';
-          const msg = `WebSocket closed prematurely (code ${code}) before execution finished.`;
+          const msg = `WebSocket closed prematurely (code ${code}, opened=${opened}, msgs=${msgCount}) before execution finished.`;
           stderr = stderr ? `${stderr}\n${msg}` : msg;
           appendLog('error', msg);
         }
