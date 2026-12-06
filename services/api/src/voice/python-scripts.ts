@@ -49,7 +49,7 @@ export function buildUploadScript(filename: string, base64Data: string, purpose:
 import base64, os, json
 os.makedirs('${targetDir}', exist_ok=True)
 raw = base64.b64decode(${JSON.stringify(base64Data)})
-dest = '${targetDir}/${filename}'
+dest = os.path.join('${targetDir}', os.path.basename(${JSON.stringify(filename)}))
 with open(dest, 'wb') as f:
     f.write(raw)
 print(json.dumps({"saved": dest, "size_kb": round(len(raw)/1024, 1)}))
@@ -197,7 +197,7 @@ prev_losses = []
 
 if ${resumeFromExisting ? 'True' : 'False'} and os.path.exists(model_path):
     try:
-        ckpt = torch.load(model_path, map_location=device)
+        ckpt = torch.load(model_path, map_location=device, weights_only=False)
         if isinstance(ckpt, dict) and 'model_state' in ckpt:
             model.load_state_dict(ckpt['model_state'])
             prev_epochs = int(ckpt.get('epochs', 0))
@@ -271,7 +271,69 @@ else:
 `;
 }
 
-/** Voice inference / conversion script */
+/** Build Python script to synthesize speech from text (edge-tts with gTTS fallback) */
+export function buildTtsScript(
+  text: string,
+  voice: string = 'ar-SA-HamedNeural',
+  lang: string = 'ar',
+  outputFile: string = '/content/rvc_input/tts_input.mp3'
+): string {
+  return `
+import os, sys, json, asyncio, subprocess
+
+os.makedirs(os.path.dirname(${JSON.stringify(outputFile)}), exist_ok=True)
+text = ${JSON.stringify(text)}
+voice = ${JSON.stringify(voice)}
+lang = ${JSON.stringify(lang)}
+out_file = ${JSON.stringify(outputFile)}
+
+def ensure(pkg):
+    try:
+        __import__(pkg.replace('-', '_'))
+    except ImportError:
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", pkg], check=True)
+
+tts_ok = False
+last_err = ""
+
+try:
+    ensure("edge_tts")
+    import edge_tts
+    async def _run_edge():
+        comm = edge_tts.Communicate(text, voice)
+        await comm.save(out_file)
+    try:
+        loop = asyncio.get_event_loop()
+        if loop.is_running():
+            import nest_asyncio
+            nest_asyncio.apply()
+        loop.run_until_complete(_run_edge())
+    except RuntimeError:
+        asyncio.run(_run_edge())
+    if os.path.exists(out_file) and os.path.getsize(out_file) > 100:
+        tts_ok = True
+except Exception as e:
+    last_err = f"edge_tts: {e}"
+
+if not tts_ok:
+    try:
+        ensure("gTTS")
+        from gtts import gTTS
+        tts = gTTS(text=text, lang=lang)
+        tts.save(out_file)
+        if os.path.exists(out_file) and os.path.getsize(out_file) > 100:
+            tts_ok = True
+    except Exception as e:
+        last_err += f" | gTTS: {e}"
+
+if not tts_ok:
+    print(json.dumps({"error": f"فشل توليد الصوت من النص: {last_err}"}), flush=True)
+else:
+    print(json.dumps({"status": "tts_ready", "file": out_file, "size_bytes": os.path.getsize(out_file)}), flush=True)
+`;
+}
+
+/** Voice inference / conversion script (supports any audio format via ffmpeg + soundfile) */
 export function buildInferScript(
   modelName: string,
   inputFile: string,
@@ -279,17 +341,24 @@ export function buildInferScript(
   outputFile: string = '/content/rvc_output/converted.wav'
 ): string {
   return `
-import sys, os, json, torch, torchaudio
+import sys, os, json, subprocess, torch, torchaudio
 import numpy as np
+import soundfile as sf
 from pathlib import Path
 from torch import nn
 
 device = 'cuda' if torch.cuda.is_available() else 'cpu'
 os.makedirs('/content/rvc_output', exist_ok=True)
+os.makedirs('/content/rvc_tmp_infer', exist_ok=True)
 
 model_path = f'/content/rvc_models/${modelName}/${modelName}.pth'
+input_file = ${JSON.stringify(inputFile)}
+out_path = ${JSON.stringify(outputFile)}
+
 if not os.path.exists(model_path):
-    print(json.dumps({"error": f"Model not found: {model_path}"}))
+    print(json.dumps({"error": f"Model not found: {model_path}"}), flush=True)
+elif not os.path.exists(input_file):
+    print(json.dumps({"error": f"Input audio not found: {input_file}"}), flush=True)
 else:
     class SimpleVoiceModel(nn.Module):
         def __init__(self, n_mels=80, hidden=256, out_dim=80):
@@ -301,31 +370,42 @@ else:
             )
         def forward(self, x): return self.encoder(x)
 
-    checkpoint = torch.load(model_path, map_location=device)
-    sample_rate = checkpoint.get('sample_rate', 40000)
+    checkpoint = torch.load(model_path, map_location=device, weights_only=False)
+    sample_rate = int(checkpoint.get('sample_rate', 40000))
 
     model = SimpleVoiceModel().to(device)
     model.load_state_dict(checkpoint['model_state'])
     model.eval()
 
-    # Load input audio
-    waveform, sr = torchaudio.load('${inputFile}')
-    if sr != sample_rate:
-        waveform = torchaudio.transforms.Resample(sr, sample_rate)(waveform)
-    waveform = waveform.to(device)
-
-    # Apply pitch shift (semitones)
-    pitch_shift = ${pitch}
+    # Decode ANY audio format (.wav/.mp3/.m4a/.ogg/.webm) cleanly to mono WAV via ffmpeg
+    tmp_in_wav = '/content/rvc_tmp_infer/input_mono.wav'
+    pitch_shift = float(${pitch})
+    cmd = ['ffmpeg', '-y', '-i', input_file, '-t', '300', '-vn', '-ac', '1', '-ar', str(sample_rate)]
     if pitch_shift != 0:
-        effects = [["pitch", str(pitch_shift * 100)], ["rate", str(sample_rate)]]
-        waveform_cpu, _ = torchaudio.sox_effects.apply_effects_tensor(
-            waveform.cpu(), sample_rate, effects, channels_first=True)
-        waveform = waveform_cpu.to(device)
+        ratio = 2.0 ** (pitch_shift / 12.0)
+        # Shift pitch while preserving tempo cleanly
+        tempo = max(0.5, min(2.0, 1.0 / ratio))
+        cmd += ['-af', f'asetrate={sample_rate*ratio:.2f},aresample={sample_rate},atempo={tempo:.4f}']
+    cmd.append(tmp_in_wav)
+
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    if proc.returncode != 0 or not os.path.exists(tmp_in_wav):
+        print(json.dumps({"error": f"ffmpeg decode failed: {proc.stderr[-300:]}"}), flush=True)
+        sys.exit(0)
+
+    y_np, sr = sf.read(tmp_in_wav, dtype='float32')
+    if y_np.ndim > 1:
+        y_np = y_np.mean(axis=1)
+    if len(y_np) < 1600:
+        print(json.dumps({"error": "الملف الصوتي قصير جداً أو فارغ"}), flush=True)
+        sys.exit(0)
+
+    waveform = torch.from_numpy(y_np).unsqueeze(0).to(device)  # [1, N]
 
     # Encode features
     transform = torchaudio.transforms.MelSpectrogram(sample_rate=sample_rate, n_mels=80).to(device)
     with torch.no_grad():
-        mel = transform(waveform).squeeze(0)
+        mel = transform(waveform)  # [1, 80, T]
         if mel.dim() == 2:
             mel = mel.unsqueeze(0)
         features = model(mel)
@@ -337,29 +417,30 @@ else:
     griffin = torchaudio.transforms.GriffinLim(n_fft=400).to(device)
     try:
         spec = inv_mel(torch.clamp(features.squeeze(0), min=1e-5))
-        output_wave = griffin(spec).unsqueeze(0)
+        output_wave = griffin(spec)  # [N_out]
+        out_np = output_wave.detach().cpu().numpy().astype(np.float32)
     except Exception:
-        # Fallback: use transformed waveform directly
-        output_wave = waveform
+        out_np = y_np
 
-    out_path = '${outputFile}'
-    torchaudio.save(out_path, output_wave.cpu(), sample_rate)
+    # Normalize safely to prevent clipping/silence
+    peak = float(np.max(np.abs(out_np))) if len(out_np) > 0 else 0.0
+    if peak > 1e-4:
+        out_np = np.clip(out_np * (0.85 / peak), -1.0, 1.0)
 
-    # Return base64 of the result for download
+    sf.write(out_path, out_np, sample_rate)
+
     import base64
     with open(out_path, 'rb') as f:
-        audio_b64 = base64.b64encode(f.read()).decode()
+        audio_b64 = base64.b64encode(f.read()).decode('utf-8')
 
-    import os
     file_size = os.path.getsize(out_path)
-
     print(json.dumps({
         "status": "inference_complete",
         "output_file": out_path,
         "sample_rate": sample_rate,
         "file_size_kb": round(file_size / 1024, 1),
         "audio_base64": audio_b64
-    }))
+    }), flush=True)
 `;
 }
 

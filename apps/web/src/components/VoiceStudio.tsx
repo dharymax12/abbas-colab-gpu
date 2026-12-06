@@ -3,7 +3,7 @@ import {
   Mic, Upload, Play, Download,
   Loader2, CheckCircle2, AlertTriangle, Settings,
   Music, Wand2, List, ChevronDown, ChevronUp,
-  HardDrive, FolderOpen, Trash2, ExternalLink
+  HardDrive, FolderOpen, Trash2, ExternalLink, Square, Type
 } from 'lucide-react';
 
 // ─── API helpers ───────────────────────────────────────────────
@@ -413,26 +413,116 @@ const InferTab: React.FC<{
     setRefreshing(true);
     try { await onRefreshModels(); } finally { setRefreshing(false); }
   };
+  const [inputMode, setInputMode] = useState<'file' | 'mic' | 'tts'>('file');
   const [pitch, setPitch] = useState(0);
   const [file, setFile] = useState<File | null>(null);
+  const [micPreviewUrl, setMicPreviewUrl] = useState<string | null>(null);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  const [ttsText, setTtsText] = useState('');
+  const [ttsVoice, setTtsVoice] = useState('ar-SA-HamedNeural');
+
   const [loading, setLoading] = useState(false);
   const [audioB64, setAudioB64] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const handleInfer = async () => {
-    if (!selectedModel) return setError('اختر نموذجاً');
-    if (!file) return setError('اختر ملف صوت مصدر');
-    setError(null); setLoading(true); setAudioB64(null);
-    onLog(`🎤 تحويل الصوت بنموذج "${selectedModel}" على T4 GPU…`);
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      if (micPreviewUrl) URL.revokeObjectURL(micPreviewUrl);
+    };
+  }, [micPreviewUrl]);
+
+  const startRecording = async () => {
+    setError(null);
     try {
-      const b64 = await fileToBase64(file);
-      const res = await apiPost('/voice/infer', {
-        modelName: selectedModel, inputBase64: b64,
-        inputFilename: file.name, pitch,
-      });
-      setAudioB64(res.audioBase64);
-      onLog(`✅ تم تحويل الصوت! الحجم: ${res.fileSizeKb} KB`);
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : 'audio/ogg';
+      const recorder = new MediaRecorder(stream, { mimeType });
+      recordChunksRef.current = [];
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const ext = mimeType.includes('ogg') ? 'ogg' : 'webm';
+        const blob = new Blob(recordChunksRef.current, { type: mimeType });
+        const recordedFile = new File([blob], `mic_recording_${Date.now()}.${ext}`, { type: mimeType });
+        setFile(recordedFile);
+        if (micPreviewUrl) URL.revokeObjectURL(micPreviewUrl);
+        setMicPreviewUrl(URL.createObjectURL(blob));
+        onLog(`🎙️ تم تسجيل الصوت من المايك (${recordSeconds} ثانية)`);
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch (e: any) {
+      setError('تعذر الوصول إلى المايكروفون — يرجى السماح بصلاحية المايك في المتصفح.');
+      onLog(`❌ خطأ المايكروفون: ${e.message}`);
+    }
+  };
+
+  const stopRecording = () => {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+    setIsRecording(false);
+  };
+
+  const handleInfer = async () => {
+    if (!selectedModel) return setError('اختر نموذجاً مدرّباً أولاً');
+    setError(null); setLoading(true); setAudioB64(null);
+
+    try {
+      if (inputMode === 'tts') {
+        if (!ttsText.trim()) {
+          setLoading(false);
+          return setError('اكتب النص المراد تحويله إلى صوت');
+        }
+        const lang = ttsVoice.startsWith('en-') ? 'en' : 'ar';
+        onLog(`📝 توليد الصوت من النص ثم تحويله بصوت نموذج "${selectedModel}" على T4 GPU…`);
+        const res = await apiPost('/voice/tts-infer', {
+          modelName: selectedModel,
+          text: ttsText.trim(),
+          voice: ttsVoice,
+          lang,
+          pitch,
+        });
+        setAudioB64(res.audioBase64);
+        onLog(`✅ تم إنشاء الصوت من النص وتحويله! الحجم: ${res.fileSizeKb} KB`);
+      } else {
+        if (!file) {
+          setLoading(false);
+          return setError(inputMode === 'mic' ? 'سجّل صوتك من المايكروفون أولاً' : 'اختر ملف صوت مصدر');
+        }
+        onLog(`🎤 تحويل الصوت بنموذج "${selectedModel}" على T4 GPU…`);
+        const b64 = await fileToBase64(file);
+        const res = await apiPost('/voice/infer', {
+          modelName: selectedModel, inputBase64: b64,
+          inputFilename: file.name, pitch,
+        });
+        setAudioB64(res.audioBase64);
+        onLog(`✅ تم تحويل الصوت! الحجم: ${res.fileSizeKb} KB`);
+      }
     } catch (e: any) {
       setError(e.message);
       onLog(`❌ ${e.message}`);
@@ -501,18 +591,126 @@ const InferTab: React.FC<{
         </div>
       </div>
 
+      {/* 3 Voice Input Methods */}
       <div>
-        <label className="block text-xs text-slate-400 mb-1">ملف الصوت المصدر (WAV / MP3)</label>
-        <div
-          onClick={() => fileRef.current?.click()}
-          className="border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-xl p-6 text-center cursor-pointer transition-colors"
-        >
-          <Music className="w-6 h-6 text-slate-500 mx-auto mb-2" />
-          <p className="text-sm text-slate-400">{file ? file.name : 'اضغط لاختيار ملف صوتي'}</p>
+        <label className="block text-xs text-slate-400 mb-2">طريقة إنشاء الصوت</label>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+          <button
+            type="button"
+            onClick={() => { setInputMode('file'); setError(null); }}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
+              inputMode === 'file'
+                ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300'
+                : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Upload className="w-4 h-4" />
+            1. تحميل ملف صوتي
+          </button>
+          <button
+            type="button"
+            onClick={() => { setInputMode('mic'); setError(null); }}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
+              inputMode === 'mic'
+                ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300'
+                : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Mic className="w-4 h-4" />
+            2. التسجيل من المايك
+          </button>
+          <button
+            type="button"
+            onClick={() => { setInputMode('tts'); setError(null); }}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
+              inputMode === 'tts'
+                ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300'
+                : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Type className="w-4 h-4" />
+            3. كتابة نص (TTS)
+          </button>
         </div>
-        <input ref={fileRef} type="file" accept=".wav,.mp3,.m4a,.ogg" className="hidden"
-          onChange={e => setFile(e.target.files?.[0] || null)} />
       </div>
+
+      {inputMode === 'file' && (
+        <div>
+          <label className="block text-xs text-slate-400 mb-1">ملف الصوت المصدر (WAV / MP3 / M4A / OGG)</label>
+          <div
+            onClick={() => fileRef.current?.click()}
+            className="border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-xl p-6 text-center cursor-pointer transition-colors"
+          >
+            <Music className="w-6 h-6 text-slate-500 mx-auto mb-2" />
+            <p className="text-sm text-slate-400">{file ? file.name : 'اضغط لاختيار ملف صوتي'}</p>
+          </div>
+          <input ref={fileRef} type="file" accept=".wav,.mp3,.m4a,.ogg,.webm,.flac" className="hidden"
+            onChange={e => setFile(e.target.files?.[0] || null)} />
+        </div>
+      )}
+
+      {inputMode === 'mic' && (
+        <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-sm text-white font-medium">التسجيل المباشر من المايكروفون</p>
+              <p className="text-xs text-slate-400 mt-0.5">سجّل صوتك مباشرةً ثم حوّله بنبرة النموذج المدرّب</p>
+            </div>
+            {!isRecording ? (
+              <button
+                type="button"
+                onClick={startRecording}
+                className="flex items-center gap-2 bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-sm font-medium cursor-pointer transition-all"
+              >
+                <Mic className="w-4 h-4" /> بدء التسجيل
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={stopRecording}
+                className="flex items-center gap-2 bg-slate-700 hover:bg-slate-600 text-rose-300 border border-rose-500/40 px-4 py-2 rounded-xl text-sm font-medium cursor-pointer animate-pulse"
+              >
+                <Square className="w-4 h-4 fill-current" /> إيقاف ({String(Math.floor(recordSeconds / 60)).padStart(2, '0')}:{String(recordSeconds % 60).padStart(2, '0')})
+              </button>
+            )}
+          </div>
+          {micPreviewUrl && file && (
+            <div className="space-y-2 pt-2 border-t border-slate-700">
+              <p className="text-xs text-slate-300">معاينة التسجيل ({file.name}):</p>
+              <audio controls className="w-full" src={micPreviewUrl} />
+            </div>
+          )}
+        </div>
+      )}
+
+      {inputMode === 'tts' && (
+        <div className="bg-slate-800/50 border border-slate-700 rounded-xl p-4 space-y-3">
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">الصوت الأساسي للنطق قبل التحويل</label>
+            <select
+              value={ttsVoice}
+              onChange={e => setTtsVoice(e.target.value)}
+              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500"
+            >
+              <option value="ar-SA-HamedNeural">عربي — رجالي (فصحى / خليجي)</option>
+              <option value="ar-EG-ShakirNeural">عربي — رجالي (مصري)</option>
+              <option value="ar-SA-ZariyahNeural">عربي — نسائي</option>
+              <option value="en-US-GuyNeural">إنجليزي — رجالي</option>
+              <option value="en-US-AriaNeural">إنجليزي — نسائي</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-xs text-slate-400 mb-1">النص المطلوب تحويله إلى صوت</label>
+            <textarea
+              rows={4}
+              value={ttsText}
+              onChange={e => setTtsText(e.target.value)}
+              placeholder="اكتب النص هنا ليتم نطقه وتحويله بصوت النموذج المدرّب..."
+              className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+        </div>
+      )}
 
       {audioB64 && (
         <div className="bg-slate-800 border border-emerald-500/20 rounded-xl p-4 space-y-3">

@@ -12,6 +12,7 @@ import {
   buildPreprocessScript,
   buildTrainScript,
   buildInferScript,
+  buildTtsScript,
 } from './python-scripts';
 
 export const voiceRouter = Router();
@@ -393,24 +394,32 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
     }
 
     // 1. Upload the input audio
-    const uploadScript = buildUploadScript(inputFilename, inputBase64, 'infer');
-    await executor.executeCode(kernelId, uploadScript, undefined, 300000);
+    const safeInputName = String(inputFilename).split(/[/\\]/).pop() || 'input.wav';
+    const uploadScript = buildUploadScript(safeInputName, inputBase64, 'infer');
+    const upResult = await executor.executeCode(kernelId, uploadScript, undefined, 300000);
+    if (upResult.status !== 'ok') {
+      return res.status(500).json({
+        error: 'INFER_UPLOAD_FAILED',
+        message: upResult.stderr || 'فشل رفع ملف الصوت إلى بيئة Colab',
+      });
+    }
 
     // 2. Run inference
     const inferScript = buildInferScript(
       cleanModelName,
-      `/content/rvc_input/${inputFilename}`,
+      `/content/rvc_input/${safeInputName}`,
       pitch,
       '/content/rvc_output/converted.wav'
     );
     const result = await executor.executeCode(kernelId, inferScript, undefined, 300000);
     const parsed = extractJson(result.stdout);
 
-    if (!parsed || parsed.error) {
+    if (!parsed || parsed.error || result.status !== 'ok') {
       return res.status(500).json({
         error: 'INFER_FAILED',
-        message: parsed?.error || 'فشل تحويل الصوت',
+        message: parsed?.error || result.stderr || 'فشل تحويل الصوت',
         stdout: result.stdout,
+        stderr: result.stderr,
       });
     }
 
@@ -424,6 +433,78 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
     });
   } catch (err: any) {
     res.status(500).json({ error: 'INFER_FAILED', message: err.message });
+  }
+});
+
+/**
+ * POST /api/voice/tts-infer
+ * Synthesize speech from text and convert it using a trained voice model on T4 GPU
+ * Body: { modelName, text, voice?, lang?, pitch? }
+ */
+voiceRouter.post('/tts-infer', ensureSession, async (req: Request, res: Response) => {
+  try {
+    const { modelName, text, voice = 'ar-SA-HamedNeural', lang = 'ar', pitch = 0 } = req.body;
+    if (!modelName || !text || !String(text).trim()) {
+      return res.status(400).json({ error: 'MISSING_FIELDS', message: 'modelName و text مطلوبان' });
+    }
+
+    const cleanModelName = String(modelName).trim();
+    const cleanText = String(text).trim();
+    const sessionId = (req as any).sessionId;
+    const { executor, kernelId } = await getJupyterExecutor(req);
+
+    // Ensure model weights exist in Colab (auto-restore from Drive if needed)
+    const modelReady = await ensureModelInColab(executor, kernelId, sessionId, cleanModelName);
+    if (!modelReady) {
+      return res.status(404).json({
+        error: 'MODEL_NOT_FOUND',
+        message: `لم يتم العثور على النموذج "${cleanModelName}" في Colab أو Google Drive`,
+      });
+    }
+
+    // 1. Synthesize base speech from text
+    const ttsPath = '/content/rvc_input/tts_input.mp3';
+    const ttsScript = buildTtsScript(cleanText, String(voice), String(lang), ttsPath);
+    const ttsResult = await executor.executeCode(kernelId, ttsScript, undefined, 180000);
+    const ttsParsed = extractJson(ttsResult.stdout);
+
+    if (!ttsParsed || ttsParsed.error || ttsResult.status !== 'ok') {
+      return res.status(500).json({
+        error: 'TTS_FAILED',
+        message: ttsParsed?.error || ttsResult.stderr || 'فشل توليد الصوت من النص',
+        stdout: ttsResult.stdout,
+        stderr: ttsResult.stderr,
+      });
+    }
+
+    // 2. Convert synthesized speech using the trained voice model
+    const inferScript = buildInferScript(
+      cleanModelName,
+      ttsPath,
+      pitch,
+      '/content/rvc_output/converted.wav'
+    );
+    const inferResult = await executor.executeCode(kernelId, inferScript, undefined, 300000);
+    const inferParsed = extractJson(inferResult.stdout);
+
+    if (!inferParsed || inferParsed.error || inferResult.status !== 'ok') {
+      return res.status(500).json({
+        error: 'INFER_FAILED',
+        message: inferParsed?.error || inferResult.stderr || 'فشل تحويل الصوت الناتج من النص',
+        stdout: inferResult.stdout,
+        stderr: inferResult.stderr,
+      });
+    }
+
+    res.json({
+      success: true,
+      modelName: cleanModelName,
+      audioBase64: inferParsed.audio_base64,
+      sampleRate: inferParsed.sample_rate,
+      fileSizeKb: inferParsed.file_size_kb,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: 'TTS_INFER_FAILED', message: err.message });
   }
 });
 
