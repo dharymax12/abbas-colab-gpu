@@ -94,7 +94,13 @@ export class JupyterExecutor {
     status: 'ok' | 'error' | 'timeout';
   }> {
     try {
-      return await this.executeCodeOnce(kernelId, code, onLog, timeoutMs);
+      const first = await this.executeCodeOnce(kernelId, code, onLog, timeoutMs);
+      if (first.status === 'error' && first.stderr.includes('WebSocket closed prematurely (code 1006)') && !first.stdout.trim()) {
+        console.warn(`[JupyterExecutor] WebSocket 1006 before output on kernel ${kernelId}, retrying on fresh kernel...`);
+        const newKernelId = await this.getOrCreateKernel();
+        return await this.executeCodeOnce(newKernelId, code, onLog, timeoutMs);
+      }
+      return first;
     } catch (err: any) {
       if (String(err?.message || '').includes('404')) {
         console.warn(`[JupyterExecutor] Kernel ${kernelId} returned 404 on WebSocket, creating fresh kernel and retrying...`);
@@ -151,15 +157,8 @@ export class JupyterExecutor {
 
       let completed = false;
 
-      const pingInterval = setInterval(() => {
-        if (ws.readyState === WebSocket.OPEN) {
-          try { ws.ping(); } catch {}
-        }
-      }, 15000);
-
       const cleanupTimers = () => {
         clearTimeout(timeout);
-        clearInterval(pingInterval);
       };
 
       const timeout = setTimeout(() => {

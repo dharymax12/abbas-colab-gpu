@@ -19,19 +19,12 @@ def ensure_pkg(import_name, pip_name=None):
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", pkg], check=True)
         return True
 
-# Ensure torch & torchaudio (Colab pre-installs CUDA-enabled versions; only install if missing)
+# Ensure core packages (Colab pre-installs CUDA torch, torchaudio, scipy, numpy)
 ensure_pkg("torch")
 ensure_pkg("torchaudio")
 ensure_pkg("soundfile")
 ensure_pkg("scipy")
 ensure_pkg("numpy")
-
-# Optional audio helpers (do not fail setup if an optional wheel is unavailable)
-for opt_import, opt_pip in [("librosa", "librosa"), ("ffmpeg", "ffmpeg-python")]:
-    try:
-        __import__(opt_import)
-    except ImportError:
-        subprocess.run([sys.executable, "-m", "pip", "install", "-q", opt_pip], check=False)
 
 # Verify GPU & ffmpeg
 import torch, torchaudio, soundfile
