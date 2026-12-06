@@ -66,35 +66,52 @@ print(json.dumps({"saved": dest, "size_kb": round(len(raw)/1024, 1)}))
 /** Preprocess uploaded audio into mono WAV slices for RVC training using fast ffmpeg + soundfile */
 export function buildPreprocessScript(modelName: string, sampleRate: number = 40000): string {
   return `
-import os, json, subprocess, soundfile as sf, numpy as np
+import os, json, shutil, subprocess, soundfile as sf, numpy as np
 from pathlib import Path
 
 src_dir = Path('/content/rvc_dataset')
 out_dir = Path(f'/content/rvc_models/${modelName}/slices')
+shutil.rmtree(out_dir, ignore_errors=True)
 out_dir.mkdir(parents=True, exist_ok=True)
 tmp_dir = Path('/content/rvc_tmp_wav')
+shutil.rmtree(tmp_dir, ignore_errors=True)
 tmp_dir.mkdir(parents=True, exist_ok=True)
 
-files = list(src_dir.glob('*.wav')) + list(src_dir.glob('*.mp3')) + list(src_dir.glob('*.m4a')) + list(src_dir.glob('*.ogg')) + list(src_dir.glob('*.flac'))
-print(f"Found {len(files)} audio file(s)")
+audio_exts = {'.wav', '.mp3', '.m4a', '.ogg', '.flac', '.aac', '.mp4', '.webm'}
+files = [p for p in src_dir.iterdir() if p.is_file() and p.suffix.lower() in audio_exts] if src_dir.exists() else []
+print(f"Found {len(files)} audio file(s)", flush=True)
 
+errors = []
 for idx, f in enumerate(files):
-    tmp_wav = tmp_dir / f"conv_{idx}.wav"
-    subprocess.run(
-        ['ffmpeg', '-y', '-i', str(f), '-ac', '1', '-ar', str(${sampleRate}), str(tmp_wav)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True
-    )
-    y, sr = sf.read(str(tmp_wav), dtype='float32')
-    slice_len = ${sampleRate} * 15
-    for i, start in enumerate(range(0, len(y), slice_len)):
-        chunk = y[start:start + slice_len]
-        if len(chunk) < ${sampleRate} * 2:  # skip < 2s
+    try:
+        tmp_wav = tmp_dir / f"conv_{idx}.wav"
+        proc = subprocess.run(
+            ['ffmpeg', '-y', '-i', str(f), '-t', '900', '-vn', '-ac', '1', '-ar', str(${sampleRate}), str(tmp_wav)],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+        if proc.returncode != 0 or not tmp_wav.exists():
+            errors.append(f"{f.name}: {proc.stderr[-300:]}")
             continue
-        out_path = out_dir / f"{f.stem}_slice{i:04d}.wav"
-        sf.write(str(out_path), chunk, ${sampleRate})
+        y, sr = sf.read(str(tmp_wav), dtype='float32')
+        print(f"Decoded {f.name}: {len(y)/sr:.1f}s", flush=True)
+        slice_len = ${sampleRate} * 15
+        for i, start in enumerate(range(0, len(y), slice_len)):
+            chunk = y[start:start + slice_len]
+            if len(chunk) < ${sampleRate} * 2:  # skip < 2s
+                continue
+            out_path = out_dir / f"{f.stem}_slice{i:04d}.wav"
+            sf.write(str(out_path), chunk, ${sampleRate})
+    except Exception as e:
+        errors.append(f"{f.name}: {str(e)}")
 
 slices = list(out_dir.glob('*.wav'))
-print(json.dumps({"status": "preprocessed", "slices": len(slices), "output_dir": str(out_dir)}))
+print(json.dumps({
+    "status": "preprocessed",
+    "files_found": len(files),
+    "slices": len(slices),
+    "errors": errors,
+    "output_dir": str(out_dir)
+}), flush=True)
 `;
 }
 

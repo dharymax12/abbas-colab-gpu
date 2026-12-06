@@ -168,7 +168,7 @@ driveRouter.post('/load-folder-to-colab', ensureSession, requireDriveAuth, async
     const folderId = await drive.resolveFolderId(String(folderIdOrPath));
     const files = await drive.listFilesInFolder(folderId);
 
-    const audioExts = ['.wav', '.mp3', '.m4a', '.ogg', '.flac'];
+    const audioExts = ['.wav', '.mp3', '.m4a', '.ogg', '.flac', '.aac', '.mp4', '.webm'];
     const audioFiles = files.filter((f) => audioExts.some((ext) => f.name.toLowerCase().endsWith(ext)));
 
     if (audioFiles.length === 0) {
@@ -204,7 +204,7 @@ for item in files:
 
 print(json.dumps({"loaded": loaded, "count": len(loaded)}))
 `;
-    const execRes = await executor.executeCode(kernelId, directDownloadScript);
+    const execRes = await executor.executeCode(kernelId, directDownloadScript, undefined, 300000);
     if (execRes.status !== 'ok') {
       throw new Error(execRes.stderr || 'فشل تحميل الملفات من Google Drive داخل بيئة Colab');
     }

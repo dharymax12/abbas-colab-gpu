@@ -186,6 +186,7 @@ const TrainTab: React.FC<{ onLog: (m: string) => void; onTrained: () => Promise<
       onLog('🔧 معالجة الصوت وتقطيعه إلى شرائح…');
       const ppRes = await apiPost('/voice/preprocess', { modelName: cleanModelName });
       if (!ppRes.success || !ppRes.details?.slices) {
+        if (ppRes.stdout) onLog(`📄 مخرجات المعالجة:\n${ppRes.stdout}`);
         throw new Error(ppRes.stderr || 'فشلت معالجة الصوت أو لم يتم العثور على شرائح صالحة (تأكد أن مدة الصوت > ثانيتين)');
       }
       onLog(`✅ تم تقطيع الصوت: ${ppRes.details.slices} شريحة`);

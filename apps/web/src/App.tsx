@@ -337,8 +337,23 @@ export const App: React.FC = () => {
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-slate-900 py-4 text-center text-xs text-slate-500 font-mono">
-        Abbas Colab GPU — Google Colaboratory REST API v1beta & NVIDIA T4 Developer Platform
+      <footer className="border-t border-slate-900 py-5 px-6 text-center text-xs text-slate-400 space-y-2">
+        <div className="font-mono text-slate-500">
+          Abbas Colab GPU — Google Colaboratory REST API v1beta &amp; NVIDIA T4 Developer Platform
+        </div>
+        <div className="flex items-center justify-center gap-4">
+          <a href="/privacy.html" className="text-indigo-400 hover:underline">
+            سياسة الخصوصية (Privacy Policy)
+          </a>
+          <span className="text-slate-700">|</span>
+          <a href="/terms.html" className="text-indigo-400 hover:underline">
+            شروط الاستخدام (Terms of Service)
+          </a>
+          <span className="text-slate-700">|</span>
+          <a href="mailto:dharymax@gmail.com" className="text-slate-400 hover:text-white hover:underline">
+            dharymax@gmail.com
+          </a>
+        </div>
       </footer>
     </div>
   );

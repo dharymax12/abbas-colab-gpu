@@ -166,11 +166,17 @@ voiceRouter.post('/preprocess', ensureSession, async (req: Request, res: Respons
     const parsed = extractJson(result.stdout);
     const ok = result.status === 'ok' && parsed?.status === 'preprocessed' && (parsed?.slices ?? 0) > 0;
 
+    const detailErr = Array.isArray(parsed?.errors) && parsed.errors.length > 0
+      ? parsed.errors.join(' | ')
+      : parsed && (parsed.slices ?? 0) === 0
+      ? `تم العثور على ${parsed.files_found ?? 0} ملف، لكن عدد الشرائح الناتجة 0`
+      : undefined;
+
     res.json({
       success: ok,
       details: parsed,
       stdout: result.stdout,
-      stderr: result.stderr || (result.status === 'timeout' ? 'انتهت مهلة معالجة الصوت' : undefined),
+      stderr: result.stderr || detailErr || (result.status === 'timeout' ? 'انتهت مهلة معالجة الصوت' : undefined),
     });
   } catch (err: any) {
     res.status(500).json({ error: 'PREPROCESS_FAILED', message: err.message });

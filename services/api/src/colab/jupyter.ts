@@ -149,7 +149,22 @@ export class JupyterExecutor {
         },
       });
 
+      let completed = false;
+
+      const pingInterval = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          try { ws.ping(); } catch {}
+        }
+      }, 15000);
+
+      const cleanupTimers = () => {
+        clearTimeout(timeout);
+        clearInterval(pingInterval);
+      };
+
       const timeout = setTimeout(() => {
+        completed = true;
+        cleanupTimers();
         try {
           ws.close();
         } catch {}
@@ -221,7 +236,8 @@ export class JupyterExecutor {
               executionState === 'idle' &&
               msg.parent_header?.msg_id === msgId
             ) {
-              clearTimeout(timeout);
+              completed = true;
+              cleanupTimers();
               ws.close();
               resolve({
                 stdout,
@@ -238,13 +254,20 @@ export class JupyterExecutor {
       });
 
       ws.on('error', (err) => {
-        clearTimeout(timeout);
+        completed = true;
+        cleanupTimers();
         appendLog('error', `WebSocket error: ${err.message}`);
         reject(err);
       });
 
-      ws.on('close', () => {
-        clearTimeout(timeout);
+      ws.on('close', (code) => {
+        cleanupTimers();
+        if (!completed) {
+          executionStatus = 'error';
+          const msg = `WebSocket closed prematurely (code ${code}) before execution finished.`;
+          stderr = stderr ? `${stderr}\n${msg}` : msg;
+          appendLog('error', msg);
+        }
         resolve({
           stdout,
           stderr,
