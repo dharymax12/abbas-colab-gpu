@@ -492,9 +492,9 @@ else:
     if checkpoint.get('engine') == 'seed-vc' and checkpoint.get('ref_audio_b64') and os.path.exists('/content/seed-vc/inference.py'):
         import base64, glob, shutil
         try:
-            import dac
-        except ImportError:
-            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'descript-audio-codec'], check=True)
+            from dac.nn.quantize import VectorQuantize  # noqa: F401
+        except Exception:
+            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--upgrade', 'descript-audio-codec'], check=True)
 
         # Patch BigVGAN._from_pretrained for newer huggingface_hub
         import re as _re
