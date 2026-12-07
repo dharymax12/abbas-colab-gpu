@@ -44,6 +44,17 @@ if not os.path.exists(os.path.join(seed_vc_dir, "inference.py")):
     print("Cloning Plachtaa/seed-vc...", flush=True)
     subprocess.run(["git", "clone", "--depth", "1", "https://github.com/Plachtaa/seed-vc.git", seed_vc_dir], check=True)
 
+# Patch BigVGAN._from_pretrained for huggingface_hub >= 0.26 compatibility
+import re as _re
+_bg_file = os.path.join(seed_vc_dir, "modules", "bigvgan", "bigvgan.py")
+if os.path.exists(_bg_file):
+    with open(_bg_file, "r") as _f:
+        _bg_txt = _f.read()
+    _bg_txt = _re.sub(r'(\\bproxies\\b(?:\\s*:\\s*[^,=\\)]+)?)\\s*(?=[,\\)])(?!\\s*=)', r'\\1 = None', _bg_txt)
+    _bg_txt = _re.sub(r'(\\bresume_download\\b(?:\\s*:\\s*[^,=\\)]+)?)\\s*(?=[,\\)])(?!\\s*=)', r'\\1 = False', _bg_txt)
+    with open(_bg_file, "w") as _f:
+        _f.write(_bg_txt)
+
 # Verify GPU & ffmpeg
 import torch, torchaudio, soundfile
 gpu_ok = torch.cuda.is_available()
@@ -484,6 +495,18 @@ else:
             import dac
         except ImportError:
             subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'descript-audio-codec'], check=True)
+
+        # Patch BigVGAN._from_pretrained for newer huggingface_hub
+        import re as _re
+        _bg_file = '/content/seed-vc/modules/bigvgan/bigvgan.py'
+        if os.path.exists(_bg_file):
+            with open(_bg_file, 'r') as _f:
+                _bg_txt = _f.read()
+            _bg_txt = _re.sub(r'(\\bproxies\\b(?:\\s*:\\s*[^,=\\)]+)?)\\s*(?=[,\\)])(?!\\s*=)', r'\\1 = None', _bg_txt)
+            _bg_txt = _re.sub(r'(\\bresume_download\\b(?:\\s*:\\s*[^,=\\)]+)?)\\s*(?=[,\\)])(?!\\s*=)', r'\\1 = False', _bg_txt)
+            with open(_bg_file, 'w') as _f:
+                _f.write(_bg_txt)
+
         ref_path = '/content/rvc_tmp_infer/target_ref.wav'
         with open(ref_path, 'wb') as rf:
             rf.write(base64.b64decode(checkpoint['ref_audio_b64']))
