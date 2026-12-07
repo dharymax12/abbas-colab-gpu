@@ -92,7 +92,7 @@ const SetupTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
   return (
     <div className="space-y-4">
       <p className="text-slate-400 text-sm">
-        قبل الاستخدام، يجب تثبيت مكتبات <span className="text-indigo-400 font-mono">RVC / torchaudio / faiss-gpu</span> على بيئة Colab T4.
+        قبل الاستخدام، يجب تثبيت مكتبات <span className="text-indigo-400 font-mono">Seed-VC / torchaudio / edge-tts</span> على بيئة Colab T4.
         هذه الخطوة تُنفَّذ مرة واحدة فقط لكل جلسة.
       </p>
       {done && (

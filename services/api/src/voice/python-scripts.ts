@@ -3,11 +3,11 @@
  * All code runs inside the user's real Colab T4 GPU kernel.
  */
 
-/** Install RVC / audio dependencies — fast & Python 3.11/3.12 compatible */
+/** Install Seed-VC & audio dependencies — fast & Python 3.11/3.12 compatible */
 export const INSTALL_RVC_DEPS = `
 import subprocess, sys, os, json, shutil
 
-print("⏳ Checking environment & installing audio/GPU dependencies...", flush=True)
+print("⏳ Checking environment & installing Seed-VC on T4 GPU...", flush=True)
 
 def ensure_pkg(import_name, pip_name=None):
     try:
@@ -19,12 +19,29 @@ def ensure_pkg(import_name, pip_name=None):
         subprocess.run([sys.executable, "-m", "pip", "install", "-q", pkg], check=True)
         return True
 
-# Ensure core packages (Colab pre-installs CUDA torch, torchaudio, scipy, numpy)
+# Core packages (keep Colab's pre-installed CUDA torch & torchaudio)
 ensure_pkg("torch")
 ensure_pkg("torchaudio")
 ensure_pkg("soundfile")
 ensure_pkg("scipy")
 ensure_pkg("numpy")
+ensure_pkg("librosa")
+ensure_pkg("munch")
+ensure_pkg("einops")
+ensure_pkg("omegaconf")
+ensure_pkg("hydra", "hydra-core")
+ensure_pkg("huggingface_hub")
+ensure_pkg("transformers")
+ensure_pkg("accelerate")
+ensure_pkg("pydub")
+ensure_pkg("edge_tts", "edge-tts")
+ensure_pkg("gtts", "gTTS")
+
+# Clone Seed-VC repository if not present
+seed_vc_dir = "/content/seed-vc"
+if not os.path.exists(os.path.join(seed_vc_dir, "inference.py")):
+    print("Cloning Plachtaa/seed-vc...", flush=True)
+    subprocess.run(["git", "clone", "--depth", "1", "https://github.com/Plachtaa/seed-vc.git", seed_vc_dir], check=True)
 
 # Verify GPU & ffmpeg
 import torch, torchaudio, soundfile
@@ -34,6 +51,7 @@ ffmpeg_ok = shutil.which("ffmpeg") is not None
 
 print(json.dumps({
     "status": "ready",
+    "engine": "seed-vc",
     "cuda_available": gpu_ok,
     "gpu_name": gpu_name,
     "torch_version": torch.__version__,
@@ -291,8 +309,40 @@ else:
                 "progress_pct": round(epoch / ${epochs} * 100, 1)
             }), flush=True)
 
-    # Save model + speaker acoustic profile
+    # Build clean 20-second Seed-VC reference audio from highest-energy speech slices
+    import base64, soundfile as sf
+    ref_chunks = []
+    scored = []
+    for wp in wav_files:
+        y_w, sr_w = sf.read(str(wp), dtype='float32')
+        if y_w.ndim > 1:
+            y_w = y_w.mean(axis=1)
+        rms = float(np.sqrt(np.mean(y_w ** 2))) if len(y_w) > 0 else 0.0
+        scored.append((rms, y_w, sr_w))
+    scored.sort(key=lambda x: x[0], reverse=True)
+
+    target_samples = int(22050 * 22)  # ~22 seconds optimal for Seed-VC speaker encoder
+    acc_samples = 0
+    for _, y_w, sr_w in scored:
+        if sr_w != 22050:
+            y_t = torchaudio.transforms.Resample(sr_w, 22050)(torch.from_numpy(y_w).unsqueeze(0)).squeeze(0).numpy()
+        else:
+            y_t = y_w
+        ref_chunks.append(y_t)
+        acc_samples += len(y_t)
+        if acc_samples >= target_samples:
+            break
+
+    ref_wave = np.concatenate(ref_chunks)[:target_samples] if ref_chunks else np.zeros(22050, dtype=np.float32)
+    ref_wav_path = str(model_dir / 'reference.wav')
+    sf.write(ref_wav_path, ref_wave, 22050)
+    with open(ref_wav_path, 'rb') as rf:
+        ref_audio_b64 = base64.b64encode(rf.read()).decode('utf-8')
+
+    # Save model + speaker acoustic profile + Seed-VC reference audio
     torch.save({
+        'engine': 'seed-vc',
+        'ref_audio_b64': ref_audio_b64,
         'model_state': model.state_dict(),
         'epochs': prev_epochs + ${epochs},
         'sample_rate': ${sampleRate},
@@ -304,6 +354,7 @@ else:
 
     print(json.dumps({
         "status": "training_complete",
+        "engine": "seed-vc",
         "model_name": "${modelName}",
         "model_path": model_path,
         "target_f0_hz": round(target_f0, 1),
@@ -415,23 +466,72 @@ else:
     checkpoint = torch.load(model_path, map_location=device, weights_only=False)
     sample_rate = int(checkpoint.get('sample_rate', 40000))
 
-    model = SimpleVoiceModel().to(device)
-    model.load_state_dict(checkpoint['model_state'])
-    model.eval()
-
     # Decode ANY audio format (.wav/.mp3/.m4a/.ogg/.webm) cleanly to mono WAV via ffmpeg
     raw_in_wav = '/content/rvc_tmp_infer/raw_mono.wav'
     proc0 = subprocess.run(
-        ['ffmpeg', '-y', '-i', input_file, '-t', '300', '-vn', '-ac', '1', '-ar', str(sample_rate), raw_in_wav],
+        ['ffmpeg', '-y', '-i', input_file, '-t', '180', '-vn', '-ac', '1', '-ar', '22050', raw_in_wav],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     )
     if proc0.returncode != 0 or not os.path.exists(raw_in_wav):
         print(json.dumps({"error": f"ffmpeg decode failed: {proc0.stderr[-300:]}"}), flush=True)
         sys.exit(0)
 
-    y_raw, _ = sf.read(raw_in_wav, dtype='float32')
+    # Primary Engine: Seed-VC Neural Voice Cloning on T4 GPU
+    if checkpoint.get('engine') == 'seed-vc' and checkpoint.get('ref_audio_b64') and os.path.exists('/content/seed-vc/inference.py'):
+        import base64, glob, shutil
+        ref_path = '/content/rvc_tmp_infer/target_ref.wav'
+        with open(ref_path, 'wb') as rf:
+            rf.write(base64.b64decode(checkpoint['ref_audio_b64']))
+
+        seed_out_dir = '/content/rvc_output/seed_vc_out'
+        shutil.rmtree(seed_out_dir, ignore_errors=True)
+        os.makedirs(seed_out_dir, exist_ok=True)
+
+        pitch_shift = int(round(float(${pitch})))
+        cmd = [
+            sys.executable, '/content/seed-vc/inference.py',
+            '--source', raw_in_wav,
+            '--target', ref_path,
+            '--output', seed_out_dir,
+            '--diffusion-steps', '25',
+            '--length-adjust', '1.0',
+            '--inference-cfg-rate', '0.7',
+            '--f0-condition', 'False',
+            '--auto-f0-adjust', 'True' if pitch_shift == 0 else 'False',
+            '--semi-tone-shift', str(pitch_shift),
+            '--fp16', 'True' if device == 'cuda' else 'False',
+        ]
+        proc_vc = subprocess.run(cmd, cwd='/content/seed-vc', stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        wav_outs = sorted(glob.glob(os.path.join(seed_out_dir, '*.wav')), key=os.path.getmtime, reverse=True)
+        if proc_vc.returncode != 0 or not wav_outs:
+            print(json.dumps({
+                "error": f"Seed-VC inference failed: {(proc_vc.stderr or proc_vc.stdout)[-500:]}"
+            }), flush=True)
+            sys.exit(0)
+
+        shutil.copy2(wav_outs[0], out_path)
+        out_np, out_sr = sf.read(out_path, dtype='float32')
+        with open(out_path, 'rb') as f:
+            audio_b64 = base64.b64encode(f.read()).decode('utf-8')
+        print(json.dumps({
+            "status": "inference_complete",
+            "engine": "seed-vc",
+            "output_file": out_path,
+            "sample_rate": int(out_sr),
+            "file_size_kb": round(os.path.getsize(out_path) / 1024, 1),
+            "audio_base64": audio_b64
+        }), flush=True)
+        sys.exit(0)
+
+    model = SimpleVoiceModel().to(device)
+    model.load_state_dict(checkpoint['model_state'])
+    model.eval()
+
+    y_raw, raw_sr = sf.read(raw_in_wav, dtype='float32')
     if y_raw.ndim > 1:
         y_raw = y_raw.mean(axis=1)
+    if raw_sr != sample_rate:
+        y_raw = torchaudio.transforms.Resample(raw_sr, sample_rate)(torch.from_numpy(y_raw).unsqueeze(0)).squeeze(0).numpy()
     if len(y_raw) < 1600:
         print(json.dumps({"error": "الملف الصوتي قصير جداً أو فارغ"}), flush=True)
         sys.exit(0)

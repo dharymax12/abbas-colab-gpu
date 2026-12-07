@@ -411,7 +411,7 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
       pitch,
       '/content/rvc_output/converted.wav'
     );
-    const result = await executor.executeCode(kernelId, inferScript, undefined, 300000);
+    const result = await executor.executeCode(kernelId, inferScript, undefined, 600000);
     const parsed = extractJson(result.stdout);
 
     if (!parsed || parsed.error || result.status !== 'ok') {
@@ -484,7 +484,7 @@ voiceRouter.post('/tts-infer', ensureSession, async (req: Request, res: Response
       pitch,
       '/content/rvc_output/converted.wav'
     );
-    const inferResult = await executor.executeCode(kernelId, inferScript, undefined, 300000);
+    const inferResult = await executor.executeCode(kernelId, inferScript, undefined, 600000);
     const inferParsed = extractJson(inferResult.stdout);
 
     if (!inferParsed || inferParsed.error || inferResult.status !== 'ok') {
