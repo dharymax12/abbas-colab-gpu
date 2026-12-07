@@ -34,6 +34,7 @@ ensure_pkg("huggingface_hub")
 ensure_pkg("transformers")
 ensure_pkg("accelerate")
 ensure_pkg("pydub")
+ensure_pkg("dac", "descript-audio-codec")
 ensure_pkg("edge_tts", "edge-tts")
 ensure_pkg("gtts", "gTTS")
 
@@ -479,6 +480,10 @@ else:
     # Primary Engine: Seed-VC Neural Voice Cloning on T4 GPU
     if checkpoint.get('engine') == 'seed-vc' and checkpoint.get('ref_audio_b64') and os.path.exists('/content/seed-vc/inference.py'):
         import base64, glob, shutil
+        try:
+            import dac
+        except ImportError:
+            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'descript-audio-codec'], check=True)
         ref_path = '/content/rvc_tmp_infer/target_ref.wav'
         with open(ref_path, 'wb') as rf:
             rf.write(base64.b64decode(checkpoint['ref_audio_b64']))
