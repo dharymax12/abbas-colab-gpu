@@ -423,7 +423,9 @@ const InferTab: React.FC<{
   const recordChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const [ttsText, setTtsText] = useState('');
+  const [ttsText, setTtsText] = useState(
+    'مرحباً بكم في تجربة محاكاة الصوت بالذكاء الاصطناعي على معالج T4، هذا نص تلقائي لاختبار وضوح ونبرة الصوت المحوّل.'
+  );
   const [ttsVoice, setTtsVoice] = useState('ar-SA-HamedNeural');
 
   const [loading, setLoading] = useState(false);

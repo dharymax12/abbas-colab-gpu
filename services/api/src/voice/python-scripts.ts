@@ -215,33 +215,71 @@ wav_files = list(slices_dir.glob('*.wav')) if slices_dir.exists() else []
 if not wav_files:
     print(json.dumps({"error": "No training audio slices found. Please upload audio first."}))
 else:
+    n_fft = 1024
+    hop_length = 256
     transform = torchaudio.transforms.MelSpectrogram(
-        sample_rate=${sampleRate}, n_mels=80
+        sample_rate=${sampleRate}, n_fft=n_fft, hop_length=hop_length, n_mels=80, power=1.0
     ).to(device)
+
+    def estimate_f0_np(y_arr, sr):
+        # Fast autocorrelation F0 estimator for voiced speech frames
+        frame_len = int(sr * 0.04)
+        hop = int(sr * 0.02)
+        min_lag = max(1, int(sr / 350.0))
+        max_lag = max(min_lag + 1, int(sr / 70.0))
+        f0s = []
+        for start in range(0, max(1, len(y_arr) - frame_len), hop):
+            frame = y_arr[start:start + frame_len]
+            if len(frame) < frame_len:
+                continue
+            energy = float(np.mean(frame ** 2))
+            if energy < 1e-4:
+                continue
+            frame = frame - np.mean(frame)
+            corr = np.correlate(frame, frame, mode='full')[frame_len - 1:]
+            if corr[0] <= 0:
+                continue
+            seg = corr[min_lag:min(max_lag, len(corr))]
+            if len(seg) == 0:
+                continue
+            peak_idx = int(np.argmax(seg))
+            if seg[peak_idx] > 0.35 * corr[0]:
+                f0s.append(sr / float(min_lag + peak_idx))
+        return float(np.median(f0s)) if f0s else 135.0
+
+    # Precompute log-mel & speaker profile (F0 + mean/std spectral envelope)
+    all_mels = []
+    f0_samples = []
+    for wav_path in wav_files[:min(len(wav_files), max(${batchSize}, 16))]:
+        waveform, sr = torchaudio.load(str(wav_path))
+        if waveform.shape[0] > 1:
+            waveform = waveform.mean(dim=0, keepdim=True)
+        if sr != ${sampleRate}:
+            waveform = torchaudio.transforms.Resample(sr, ${sampleRate})(waveform)
+        if len(f0_samples) < 6:
+            f0_samples.append(estimate_f0_np(waveform.squeeze(0).numpy(), ${sampleRate}))
+        mel = torch.log(transform(waveform.to(device)) + 1e-5)  # [1, 80, T]
+        all_mels.append(mel)
+
+    target_f0 = float(np.median(f0_samples)) if f0_samples else 135.0
+    cat_mel = torch.cat(all_mels, dim=-1)  # [1, 80, sum_T]
+    target_mel_mean = cat_mel.mean(dim=(0, 2))  # [80]
+    target_mel_std = cat_mel.std(dim=(0, 2)).clamp(min=1e-3)  # [80]
 
     epoch_losses = list(prev_losses)
     log_every = max(1, ${epochs} // 10)
     for epoch in range(1, ${epochs} + 1):
         total_loss = 0.0
-        for wav_path in wav_files[:min(len(wav_files), ${batchSize})]:
-            waveform, sr = torchaudio.load(str(wav_path))
-            if waveform.shape[0] > 1:
-                waveform = waveform.mean(dim=0, keepdim=True)
-            if sr != ${sampleRate}:
-                resampler = torchaudio.transforms.Resample(sr, ${sampleRate})
-                waveform = resampler(waveform)
-            waveform = waveform.to(device)
-            mel = transform(waveform)
-            if mel.dim() == 2:
-                mel = mel.unsqueeze(0)
-            out = model(mel)
-            loss = criterion(out, mel)
+        for mel in all_mels[:min(len(all_mels), ${batchSize})]:
+            norm_mel = (mel - target_mel_mean.view(1, 80, 1)) / target_mel_std.view(1, 80, 1)
+            out = model(norm_mel)
+            loss = criterion(out, norm_mel)
             optimizer.zero_grad()
             loss.backward()
             optimizer.step()
             total_loss += loss.item()
 
-        avg_loss = total_loss / max(len(wav_files), 1)
+        avg_loss = total_loss / max(len(all_mels), 1)
         epoch_losses.append(avg_loss)
 
         if epoch % log_every == 0 or epoch == ${epochs}:
@@ -253,11 +291,14 @@ else:
                 "progress_pct": round(epoch / ${epochs} * 100, 1)
             }), flush=True)
 
-    # Save model
+    # Save model + speaker acoustic profile
     torch.save({
         'model_state': model.state_dict(),
         'epochs': prev_epochs + ${epochs},
         'sample_rate': ${sampleRate},
+        'target_f0': target_f0,
+        'target_mel_mean': target_mel_mean.detach().cpu().tolist(),
+        'target_mel_std': target_mel_std.detach().cpu().tolist(),
         'losses': epoch_losses
     }, model_path)
 
@@ -265,6 +306,7 @@ else:
         "status": "training_complete",
         "model_name": "${modelName}",
         "model_path": model_path,
+        "target_f0_hz": round(target_f0, 1),
         "total_epochs": prev_epochs + ${epochs},
         "final_loss": round(epoch_losses[-1], 6) if epoch_losses else 0
     }))
@@ -378,54 +420,116 @@ else:
     model.eval()
 
     # Decode ANY audio format (.wav/.mp3/.m4a/.ogg/.webm) cleanly to mono WAV via ffmpeg
-    tmp_in_wav = '/content/rvc_tmp_infer/input_mono.wav'
-    pitch_shift = float(${pitch})
-    cmd = ['ffmpeg', '-y', '-i', input_file, '-t', '300', '-vn', '-ac', '1', '-ar', str(sample_rate)]
-    if pitch_shift != 0:
-        ratio = 2.0 ** (pitch_shift / 12.0)
-        # Shift pitch while preserving tempo cleanly
-        tempo = max(0.5, min(2.0, 1.0 / ratio))
-        cmd += ['-af', f'asetrate={sample_rate*ratio:.2f},aresample={sample_rate},atempo={tempo:.4f}']
-    cmd.append(tmp_in_wav)
-
-    proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    if proc.returncode != 0 or not os.path.exists(tmp_in_wav):
-        print(json.dumps({"error": f"ffmpeg decode failed: {proc.stderr[-300:]}"}), flush=True)
+    raw_in_wav = '/content/rvc_tmp_infer/raw_mono.wav'
+    proc0 = subprocess.run(
+        ['ffmpeg', '-y', '-i', input_file, '-t', '300', '-vn', '-ac', '1', '-ar', str(sample_rate), raw_in_wav],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+    )
+    if proc0.returncode != 0 or not os.path.exists(raw_in_wav):
+        print(json.dumps({"error": f"ffmpeg decode failed: {proc0.stderr[-300:]}"}), flush=True)
         sys.exit(0)
 
-    y_np, sr = sf.read(tmp_in_wav, dtype='float32')
-    if y_np.ndim > 1:
-        y_np = y_np.mean(axis=1)
-    if len(y_np) < 1600:
+    y_raw, _ = sf.read(raw_in_wav, dtype='float32')
+    if y_raw.ndim > 1:
+        y_raw = y_raw.mean(axis=1)
+    if len(y_raw) < 1600:
         print(json.dumps({"error": "الملف الصوتي قصير جداً أو فارغ"}), flush=True)
         sys.exit(0)
 
+    # Estimate source F0 and compute automatic pitch match toward target speaker
+    def estimate_f0_np(y_arr, sr):
+        frame_len = int(sr * 0.04)
+        hop = int(sr * 0.02)
+        min_lag = max(1, int(sr / 350.0))
+        max_lag = max(min_lag + 1, int(sr / 70.0))
+        f0s = []
+        for start in range(0, max(1, len(y_arr) - frame_len), hop):
+            frame = y_arr[start:start + frame_len]
+            if len(frame) < frame_len or float(np.mean(frame ** 2)) < 1e-4:
+                continue
+            frame = frame - np.mean(frame)
+            corr = np.correlate(frame, frame, mode='full')[frame_len - 1:]
+            if corr[0] <= 0:
+                continue
+            seg = corr[min_lag:min(max_lag, len(corr))]
+            if len(seg) == 0:
+                continue
+            peak_idx = int(np.argmax(seg))
+            if seg[peak_idx] > 0.35 * corr[0]:
+                f0s.append(sr / float(min_lag + peak_idx))
+        return float(np.median(f0s)) if f0s else 135.0
+
+    target_f0 = checkpoint.get('target_f0')
+    auto_semitones = 0.0
+    if target_f0:
+        src_f0 = estimate_f0_np(y_raw[:min(len(y_raw), sample_rate * 15)], sample_rate)
+        auto_semitones = float(np.clip(12.0 * np.log2(float(target_f0) / max(src_f0, 50.0)), -8.0, 8.0))
+
+    total_pitch = auto_semitones + float(${pitch})
+    tmp_in_wav = '/content/rvc_tmp_infer/input_shifted.wav'
+    if abs(total_pitch) >= 0.35:
+        ratio = 2.0 ** (total_pitch / 12.0)
+        tempo = max(0.5, min(2.0, 1.0 / ratio))
+        proc1 = subprocess.run(
+            ['ffmpeg', '-y', '-i', raw_in_wav, '-af', f'asetrate={sample_rate*ratio:.2f},aresample={sample_rate},atempo={tempo:.4f}', tmp_in_wav],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+        if proc1.returncode == 0 and os.path.exists(tmp_in_wav):
+            y_np, _ = sf.read(tmp_in_wav, dtype='float32')
+        else:
+            y_np = y_raw
+    else:
+        y_np = y_raw
+
+    if y_np.ndim > 1:
+        y_np = y_np.mean(axis=1)
+
     waveform = torch.from_numpy(y_np).unsqueeze(0).to(device)  # [1, N]
 
-    # Encode features
-    transform = torchaudio.transforms.MelSpectrogram(sample_rate=sample_rate, n_mels=80).to(device)
-    with torch.no_grad():
-        mel = transform(waveform)  # [1, 80, T]
-        if mel.dim() == 2:
-            mel = mel.unsqueeze(0)
-        features = model(mel)
+    # Phase-preserving STFT + Neural Spectral-Envelope / Formant Transfer
+    n_fft = 1024
+    hop_length = 256
+    window = torch.hann_window(n_fft, device=device)
+    stft = torch.stft(waveform, n_fft=n_fft, hop_length=hop_length, window=window, return_complex=True)  # [1, 513, T]
+    mag = stft.abs()
+    phase = stft / (mag + 1e-8)
 
-    # Decode back to waveform using Griffin-Lim
-    inv_mel = torchaudio.transforms.InverseMelScale(
-        n_stft=201, n_mels=80, sample_rate=sample_rate
-    ).to(device)
-    griffin = torchaudio.transforms.GriffinLim(n_fft=400).to(device)
-    try:
-        spec = inv_mel(torch.clamp(features.squeeze(0), min=1e-5))
-        output_wave = griffin(spec)  # [N_out]
-        out_np = output_wave.detach().cpu().numpy().astype(np.float32)
-    except Exception:
-        out_np = y_np
+    if 'target_mel_mean' in checkpoint and 'target_mel_std' in checkpoint:
+        target_mean = torch.tensor(checkpoint['target_mel_mean'], device=device, dtype=torch.float32).view(1, 80, 1)
+        target_std = torch.tensor(checkpoint['target_mel_std'], device=device, dtype=torch.float32).view(1, 80, 1)
+
+        fbanks = torchaudio.functional.melscale_fbanks(
+            n_freqs=n_fft // 2 + 1, f_min=0.0, f_max=sample_rate / 2.0, n_mels=80, sample_rate=sample_rate
+        ).to(device)  # [513, 80]
+
+        mel_energy = torch.matmul(mag.transpose(1, 2), fbanks).transpose(1, 2)  # [1, 80, T]
+        src_log_mel = torch.log(mel_energy + 1e-5)
+        src_mean = src_log_mel.mean(dim=(0, 2), keepdim=True)
+        src_std = src_log_mel.std(dim=(0, 2), keepdim=True).clamp(min=1e-3)
+
+        norm_src = (src_log_mel - src_mean) / src_std
+        with torch.no_grad():
+            pred_norm = model(norm_src)
+
+        # Blend predicted target spectral envelope with target speaker statistics
+        target_log_mel = pred_norm * target_std + target_mean
+        delta_mel = (target_log_mel - src_log_mel).clamp(-1.2, 1.2)
+        ratio_mel = torch.exp(delta_mel)  # [1, 80, T]
+
+        # Project mel ratio smoothly back to linear STFT bins
+        fb_norm = fbanks / (fbanks.sum(dim=1, keepdim=True) + 1e-6)  # [513, 80]
+        ratio_freq = torch.matmul(ratio_mel.transpose(1, 2), fb_norm.t()).transpose(1, 2)  # [1, 513, T]
+        new_mag = mag * (0.35 + 0.65 * ratio_freq.clamp(0.4, 2.2))
+    else:
+        new_mag = mag
+
+    reconstructed = torch.istft(new_mag * phase, n_fft=n_fft, hop_length=hop_length, window=window, length=waveform.shape[-1])
+    out_np = reconstructed.squeeze(0).detach().cpu().numpy().astype(np.float32)
 
     # Normalize safely to prevent clipping/silence
     peak = float(np.max(np.abs(out_np))) if len(out_np) > 0 else 0.0
     if peak > 1e-4:
-        out_np = np.clip(out_np * (0.85 / peak), -1.0, 1.0)
+        out_np = np.clip(out_np * (0.88 / peak), -1.0, 1.0)
 
     sf.write(out_path, out_np, sample_rate)
 
