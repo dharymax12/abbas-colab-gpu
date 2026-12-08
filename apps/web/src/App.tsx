@@ -301,6 +301,32 @@ export const App: React.FC = () => {
 
         {/* Official Specs Table */}
         <SpecsViewer specsData={specsData} />
+
+        {/* App Purpose & Compliance Overview (visible to users & Google reviewers) */}
+        <section className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 text-xs text-slate-300 space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="space-y-1.5">
+              <h3 className="text-sm font-bold text-white">عن تطبيق Abbas Colab GPU</h3>
+              <p className="text-slate-400 leading-relaxed">
+                منصة ويب مخصصة للمعالجة الصوتية فقط (تحويل الأصوات وتحويل النص إلى كلام) عبر ربط حسابك الشخصي في
+                Google Colab (T4 GPU) ومجلد <span className="font-mono text-indigo-300">abbas-colab-gpu</span> في
+                Google Drive. التطبيق لا يُنشئ صوراً أو مقاطع فيديو، ويحظر تماماً أي استخدام غير قانوني أو غير
+                توافقي (بما في ذلك المحتوى الحميمي غير التوافقي AI NCII أو انتحال الهوية).
+              </p>
+            </div>
+            <div className="space-y-1.5" dir="ltr">
+              <h3 className="text-sm font-bold text-white">About Abbas Colab GPU &amp; Compliance</h3>
+              <p className="text-slate-400 leading-relaxed">
+                Abbas Colab GPU is an <strong>audio-only</strong> voice synthesis and speech conversion tool that
+                connects your own Google account to your authorized Google Colab T4 GPU runtime and a dedicated
+                <span className="font-mono text-indigo-300"> abbas-colab-gpu</span> folder in your Google Drive.
+                This application does <strong>not</strong> generate images or videos, and strictly prohibits any
+                use of Google APIs for AI-generated Non-Consensual Intimate Imagery (AI NCII), impersonation, or
+                unlawful content in full compliance with the Google APIs Terms of Service.
+              </p>
+            </div>
+          </div>
+        </section>
       </main>
 
       {/* Footer */}
