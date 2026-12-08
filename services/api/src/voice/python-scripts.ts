@@ -48,10 +48,11 @@ if not os.path.exists(os.path.join(seed_vc_dir, "inference.py")):
 import re as _re
 _bg_file = os.path.join(seed_vc_dir, "modules", "bigvgan", "bigvgan.py")
 if os.path.exists(_bg_file):
+    subprocess.run(["git", "-C", seed_vc_dir, "checkout", "--", "modules/bigvgan/bigvgan.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     with open(_bg_file, "r") as _f:
         _bg_txt = _f.read()
-    _bg_txt = _re.sub(r'(\\bproxies\\b(?:\\s*:\\s*[^,=\\)]+)?)\\s*(?=[,\\)])(?!\\s*=)', r'\\1 = None', _bg_txt)
-    _bg_txt = _re.sub(r'(\\bresume_download\\b(?:\\s*:\\s*[^,=\\)]+)?)\\s*(?=[,\\)])(?!\\s*=)', r'\\1 = False', _bg_txt)
+    _bg_txt = _re.sub(r'^([ \\t]*proxies(?:\\s*:\\s*[^,=\\n\\)]+)?)\\s*,', r'\\1 = None,', _bg_txt, flags=_re.MULTILINE)
+    _bg_txt = _re.sub(r'^([ \\t]*resume_download(?:\\s*:\\s*[^,=\\n\\)]+)?)\\s*,', r'\\1 = False,', _bg_txt, flags=_re.MULTILINE)
     with open(_bg_file, "w") as _f:
         _f.write(_bg_txt)
 
@@ -500,10 +501,11 @@ else:
         import re as _re
         _bg_file = '/content/seed-vc/modules/bigvgan/bigvgan.py'
         if os.path.exists(_bg_file):
+            subprocess.run(['git', '-C', '/content/seed-vc', 'checkout', '--', 'modules/bigvgan/bigvgan.py'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             with open(_bg_file, 'r') as _f:
                 _bg_txt = _f.read()
-            _bg_txt = _re.sub(r'(\\bproxies\\b(?:\\s*:\\s*[^,=\\)]+)?)\\s*(?=[,\\)])(?!\\s*=)', r'\\1 = None', _bg_txt)
-            _bg_txt = _re.sub(r'(\\bresume_download\\b(?:\\s*:\\s*[^,=\\)]+)?)\\s*(?=[,\\)])(?!\\s*=)', r'\\1 = False', _bg_txt)
+            _bg_txt = _re.sub(r'^([ \\t]*proxies(?:\\s*:\\s*[^,=\\n\\)]+)?)\\s*,', r'\\1 = None,', _bg_txt, flags=_re.MULTILINE)
+            _bg_txt = _re.sub(r'^([ \\t]*resume_download(?:\\s*:\\s*[^,=\\n\\)]+)?)\\s*,', r'\\1 = False,', _bg_txt, flags=_re.MULTILINE)
             with open(_bg_file, 'w') as _f:
                 _f.write(_bg_txt)
 
