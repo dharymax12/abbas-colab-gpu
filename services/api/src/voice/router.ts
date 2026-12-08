@@ -25,7 +25,8 @@ export async function getJupyterExecutor(req: Request): Promise<{ executor: Jupy
   const client = new ColabClient(accessToken);
 
   const badStates = ['TERMINATING', 'FAILED', 'STOPPED'];
-  let runtimeName = session?.lastActiveRuntimeName;
+  const headerRuntime = typeof req.headers['x-colab-runtime-name'] === 'string' ? req.headers['x-colab-runtime-name'] : undefined;
+  let runtimeName = headerRuntime || req.body?.runtimeName || session?.lastActiveRuntimeName;
   let runtime = runtimeName ? await client.getRuntime(runtimeName).catch(() => null) : null;
 
   const hasConn = (r: any) => Boolean(r?.connectionInfo?.url && r?.connectionInfo?.token);

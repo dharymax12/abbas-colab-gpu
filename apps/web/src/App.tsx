@@ -297,6 +297,11 @@ export const App: React.FC = () => {
         <VoiceStudio
           authenticated={authStatus.authenticated}
           hasRuntime={Boolean(activeRuntime)}
+          runtimeName={activeRuntime?.name}
+          onRuntimeLost={() => {
+            setActiveRuntime(null);
+            appendLog('⚠️ انتهت صلاحية بيئة Colab T4 من طرف Google. يرجى تخصيص بيئة جديدة.');
+          }}
         />
 
         {/* Official Specs Table */}

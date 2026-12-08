@@ -9,21 +9,31 @@ import {
 // ─── API helpers ───────────────────────────────────────────────
 const API_BASE = (import.meta as any).env?.VITE_API_BASE || '/api';
 
-async function apiPost(path: string, body: any) {
+async function apiPost(path: string, body: any, runtimeName?: string, onRuntimeLost?: () => void) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (runtimeName) headers['X-Colab-Runtime-Name'] = runtimeName;
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'POST', credentials: 'include',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(body),
   });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.message || data.error || 'خطأ في الخادم');
+  if (!res.ok) {
+    if (String(data.message || '').includes('NO_ACTIVE_RUNTIME')) onRuntimeLost?.();
+    throw new Error(data.message || data.error || 'خطأ في الخادم');
+  }
   return data;
 }
 
-async function apiGet(path: string) {
-  const res = await fetch(`${API_BASE}${path}`, { credentials: 'include' });
+async function apiGet(path: string, runtimeName?: string, onRuntimeLost?: () => void) {
+  const headers: Record<string, string> = {};
+  if (runtimeName) headers['X-Colab-Runtime-Name'] = runtimeName;
+  const res = await fetch(`${API_BASE}${path}`, { credentials: 'include', headers });
   const data = await res.json();
-  if (!res.ok) throw new Error(data.message || data.error || 'خطأ في الخادم');
+  if (!res.ok) {
+    if (String(data.message || '').includes('NO_ACTIVE_RUNTIME')) onRuntimeLost?.();
+    throw new Error(data.message || data.error || 'خطأ في الخادم');
+  }
   return data;
 }
 
@@ -1024,9 +1034,11 @@ const DriveTab: React.FC<{ onLog: (m: string) => void; onModelsChanged: () => Pr
 interface VoiceStudioProps {
   authenticated: boolean;
   hasRuntime: boolean;
+  runtimeName?: string;
+  onRuntimeLost?: () => void;
 }
 
-export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRuntime }) => {
+export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRuntime, runtimeName, onRuntimeLost }) => {
   const [activeTab, setActiveTab] = useState<TabId>('setup');
   const [models, setModels] = useState<VoiceModel[]>([]);
   const [inferModelName, setInferModelName] = useState('');
@@ -1042,13 +1054,13 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
 
   const refreshModels = useCallback(async () => {
     try {
-      const res = await apiGet('/voice/models');
+      const res = await apiGet('/voice/models', runtimeName, onRuntimeLost);
       setModels(res.models || []);
       appendLog(`📋 عُثر على ${res.models?.length || 0} نموذج`);
     } catch (e: any) {
       appendLog(`❌ ${e.message}`);
     }
-  }, [appendLog]);
+  }, [appendLog, runtimeName, onRuntimeLost]);
 
   // Auto-load trained models on mount and when switching to models/infer tabs
   useEffect(() => {
