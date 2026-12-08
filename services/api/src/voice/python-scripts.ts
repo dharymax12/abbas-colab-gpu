@@ -480,201 +480,194 @@ else:
     sample_rate = int(checkpoint.get('sample_rate', 40000))
 
     # Decode ANY audio format (.wav/.mp3/.m4a/.ogg/.webm) cleanly to mono WAV via ffmpeg
-    raw_in_wav = '/content/rvc_tmp_infer/raw_mono.wav'
-    proc0 = subprocess.run(
-        ['ffmpeg', '-y', '-i', input_file, '-t', '180', '-vn', '-ac', '1', '-ar', '22050', raw_in_wav],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-    )
-    if proc0.returncode != 0 or not os.path.exists(raw_in_wav):
-        print(json.dumps({"error": f"ffmpeg decode failed: {proc0.stderr[-300:]}"}), flush=True)
-        sys.exit(0)
-
-    # Primary Engine: Seed-VC Neural Voice Cloning on T4 GPU
-    if checkpoint.get('engine') == 'seed-vc' and checkpoint.get('ref_audio_b64') and os.path.exists('/content/seed-vc/inference.py'):
-        import base64, glob, shutil
-        try:
-            from dac.nn.quantize import VectorQuantize  # noqa: F401
-        except Exception:
-            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--upgrade', 'descript-audio-codec'], check=True)
-
-        # Patch BigVGAN._from_pretrained for newer huggingface_hub
-        import re as _re
-        _bg_file = '/content/seed-vc/modules/bigvgan/bigvgan.py'
-        if os.path.exists(_bg_file):
-            subprocess.run(['git', '-C', '/content/seed-vc', 'checkout', '--', 'modules/bigvgan/bigvgan.py'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            with open(_bg_file, 'r') as _f:
-                _bg_txt = _f.read()
-            _bg_txt = _re.sub(r'^([ \\t]*proxies(?:\\s*:\\s*[^,=\\n\\)]+)?)\\s*,', r'\\1 = None,', _bg_txt, flags=_re.MULTILINE)
-            _bg_txt = _re.sub(r'^([ \\t]*resume_download(?:\\s*:\\s*[^,=\\n\\)]+)?)\\s*,', r'\\1 = False,', _bg_txt, flags=_re.MULTILINE)
-            with open(_bg_file, 'w') as _f:
-                _f.write(_bg_txt)
-
-        ref_path = '/content/rvc_tmp_infer/target_ref.wav'
-        with open(ref_path, 'wb') as rf:
-            rf.write(base64.b64decode(checkpoint['ref_audio_b64']))
-
-        seed_out_dir = '/content/rvc_output/seed_vc_out'
-        shutil.rmtree(seed_out_dir, ignore_errors=True)
-        os.makedirs(seed_out_dir, exist_ok=True)
-
-        pitch_shift = int(round(float(${pitch})))
-        cmd = [
-            sys.executable, '/content/seed-vc/inference.py',
-            '--source', raw_in_wav,
-            '--target', ref_path,
-            '--output', seed_out_dir,
-            '--diffusion-steps', '25',
-            '--length-adjust', '1.0',
-            '--inference-cfg-rate', '0.7',
-            '--f0-condition', 'False',
-            '--auto-f0-adjust', 'True' if pitch_shift == 0 else 'False',
-            '--semi-tone-shift', str(pitch_shift),
-            '--fp16', 'True' if device == 'cuda' else 'False',
-        ]
-        proc_vc = subprocess.run(cmd, cwd='/content/seed-vc', stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        wav_outs = sorted(glob.glob(os.path.join(seed_out_dir, '*.wav')), key=os.path.getmtime, reverse=True)
-        if proc_vc.returncode != 0 or not wav_outs:
-            print(json.dumps({
-                "error": f"Seed-VC inference failed: {(proc_vc.stderr or proc_vc.stdout)[-500:]}"
-            }), flush=True)
-            sys.exit(0)
-
-        shutil.copy2(wav_outs[0], out_path)
-        out_np, out_sr = sf.read(out_path, dtype='float32')
-        with open(out_path, 'rb') as f:
-            audio_b64 = base64.b64encode(f.read()).decode('utf-8')
-        print(json.dumps({
-            "status": "inference_complete",
-            "engine": "seed-vc",
-            "output_file": out_path,
-            "sample_rate": int(out_sr),
-            "file_size_kb": round(os.path.getsize(out_path) / 1024, 1),
-            "audio_base64": audio_b64
-        }), flush=True)
-        sys.exit(0)
-
-    model = SimpleVoiceModel().to(device)
-    model.load_state_dict(checkpoint['model_state'])
-    model.eval()
-
-    y_raw, raw_sr = sf.read(raw_in_wav, dtype='float32')
-    if y_raw.ndim > 1:
-        y_raw = y_raw.mean(axis=1)
-    if raw_sr != sample_rate:
-        y_raw = torchaudio.transforms.Resample(raw_sr, sample_rate)(torch.from_numpy(y_raw).unsqueeze(0)).squeeze(0).numpy()
-    if len(y_raw) < 1600:
-        print(json.dumps({"error": "الملف الصوتي قصير جداً أو فارغ"}), flush=True)
-        sys.exit(0)
-
-    # Estimate source F0 and compute automatic pitch match toward target speaker
-    def estimate_f0_np(y_arr, sr):
-        frame_len = int(sr * 0.04)
-        hop = int(sr * 0.02)
-        min_lag = max(1, int(sr / 350.0))
-        max_lag = max(min_lag + 1, int(sr / 70.0))
-        f0s = []
-        for start in range(0, max(1, len(y_arr) - frame_len), hop):
-            frame = y_arr[start:start + frame_len]
-            if len(frame) < frame_len or float(np.mean(frame ** 2)) < 1e-4:
-                continue
-            frame = frame - np.mean(frame)
-            corr = np.correlate(frame, frame, mode='full')[frame_len - 1:]
-            if corr[0] <= 0:
-                continue
-            seg = corr[min_lag:min(max_lag, len(corr))]
-            if len(seg) == 0:
-                continue
-            peak_idx = int(np.argmax(seg))
-            if seg[peak_idx] > 0.35 * corr[0]:
-                f0s.append(sr / float(min_lag + peak_idx))
-        return float(np.median(f0s)) if f0s else 135.0
-
-    target_f0 = checkpoint.get('target_f0')
-    auto_semitones = 0.0
-    if target_f0:
-        src_f0 = estimate_f0_np(y_raw[:min(len(y_raw), sample_rate * 15)], sample_rate)
-        auto_semitones = float(np.clip(12.0 * np.log2(float(target_f0) / max(src_f0, 50.0)), -8.0, 8.0))
-
-    total_pitch = auto_semitones + float(${pitch})
-    tmp_in_wav = '/content/rvc_tmp_infer/input_shifted.wav'
-    if abs(total_pitch) >= 0.35:
-        ratio = 2.0 ** (total_pitch / 12.0)
-        tempo = max(0.5, min(2.0, 1.0 / ratio))
-        proc1 = subprocess.run(
-            ['ffmpeg', '-y', '-i', raw_in_wav, '-af', f'asetrate={sample_rate*ratio:.2f},aresample={sample_rate},atempo={tempo:.4f}', tmp_in_wav],
+    def _run_infer():
+        raw_in_wav = '/content/rvc_tmp_infer/raw_mono.wav'
+        proc0 = subprocess.run(
+            ['ffmpeg', '-y', '-i', input_file, '-t', '180', '-vn', '-ac', '1', '-ar', '22050', raw_in_wav],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
         )
-        if proc1.returncode == 0 and os.path.exists(tmp_in_wav):
-            y_np, _ = sf.read(tmp_in_wav, dtype='float32')
+        if proc0.returncode != 0 or not os.path.exists(raw_in_wav):
+            print(json.dumps({"error": f"ffmpeg decode failed: {proc0.stderr[-300:]}"}), flush=True)
+            return
+
+        # Primary Engine: Seed-VC Neural Voice Cloning on T4 GPU
+        if checkpoint.get('engine') == 'seed-vc' and checkpoint.get('ref_audio_b64') and os.path.exists('/content/seed-vc/inference.py'):
+            import base64, glob, shutil
+            try:
+                from dac.nn.quantize import VectorQuantize  # noqa: F401
+            except Exception:
+                subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--upgrade', 'descript-audio-codec'], check=True)
+
+            # Patch BigVGAN._from_pretrained for newer huggingface_hub
+            import re as _re
+            _bg_file = '/content/seed-vc/modules/bigvgan/bigvgan.py'
+            if os.path.exists(_bg_file):
+                subprocess.run(['git', '-C', '/content/seed-vc', 'checkout', '--', 'modules/bigvgan/bigvgan.py'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                with open(_bg_file, 'r') as _f:
+                    _bg_txt = _f.read()
+                _bg_txt = _re.sub(r'^([ \\t]*proxies(?:\\s*:\\s*[^,=\\n\\)]+)?)\\s*,', r'\\1 = None,', _bg_txt, flags=_re.MULTILINE)
+                _bg_txt = _re.sub(r'^([ \\t]*resume_download(?:\\s*:\\s*[^,=\\n\\)]+)?)\\s*,', r'\\1 = False,', _bg_txt, flags=_re.MULTILINE)
+                with open(_bg_file, 'w') as _f:
+                    _f.write(_bg_txt)
+
+            ref_path = '/content/rvc_tmp_infer/target_ref.wav'
+            with open(ref_path, 'wb') as rf:
+                rf.write(base64.b64decode(checkpoint['ref_audio_b64']))
+
+            seed_out_dir = '/content/rvc_output/seed_vc_out'
+            shutil.rmtree(seed_out_dir, ignore_errors=True)
+            os.makedirs(seed_out_dir, exist_ok=True)
+
+            pitch_shift = int(round(float(${pitch})))
+            cmd = [
+                sys.executable, '/content/seed-vc/inference.py',
+                '--source', raw_in_wav,
+                '--target', ref_path,
+                '--output', seed_out_dir,
+                '--diffusion-steps', '25',
+                '--length-adjust', '1.0',
+                '--inference-cfg-rate', '0.7',
+                '--f0-condition', 'False',
+                '--auto-f0-adjust', 'True' if pitch_shift == 0 else 'False',
+                '--semi-tone-shift', str(pitch_shift),
+                '--fp16', 'True' if device == 'cuda' else 'False',
+            ]
+            proc_vc = subprocess.run(cmd, cwd='/content/seed-vc', stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            wav_outs = sorted(glob.glob(os.path.join(seed_out_dir, '*.wav')), key=os.path.getmtime, reverse=True)
+            if proc_vc.returncode != 0 or not wav_outs:
+                print(json.dumps({
+                    "error": f"Seed-VC inference failed: {(proc_vc.stderr or proc_vc.stdout)[-500:]}"
+                }), flush=True)
+                return
+
+            shutil.copy2(wav_outs[0], out_path)
+            out_np, out_sr = sf.read(out_path, dtype='float32')
+            with open(out_path, 'rb') as f:
+                audio_b64 = base64.b64encode(f.read()).decode('utf-8')
+            print(json.dumps({
+                "status": "inference_complete",
+                "engine": "seed-vc",
+                "output_file": out_path,
+                "sample_rate": int(out_sr),
+                "file_size_kb": round(os.path.getsize(out_path) / 1024, 1),
+                "audio_base64": audio_b64
+            }), flush=True)
+            return
+
+        # Legacy fallback for older non-Seed-VC checkpoints
+        model = SimpleVoiceModel().to(device)
+        model.load_state_dict(checkpoint['model_state'])
+        model.eval()
+
+        y_raw, raw_sr = sf.read(raw_in_wav, dtype='float32')
+        if y_raw.ndim > 1:
+            y_raw = y_raw.mean(axis=1)
+        if raw_sr != sample_rate:
+            y_raw = torchaudio.transforms.Resample(raw_sr, sample_rate)(torch.from_numpy(y_raw).unsqueeze(0)).squeeze(0).numpy()
+        if len(y_raw) < 1600:
+            print(json.dumps({"error": "الملف الصوتي قصير جداً أو فارغ"}), flush=True)
+            return
+
+        def estimate_f0_np(y_arr, sr):
+            frame_len = int(sr * 0.04)
+            hop = int(sr * 0.02)
+            min_lag = max(1, int(sr / 350.0))
+            max_lag = max(min_lag + 1, int(sr / 70.0))
+            f0s = []
+            for start in range(0, max(1, len(y_arr) - frame_len), hop):
+                frame = y_arr[start:start + frame_len]
+                if len(frame) < frame_len or float(np.mean(frame ** 2)) < 1e-4:
+                    continue
+                frame = frame - np.mean(frame)
+                corr = np.correlate(frame, frame, mode='full')[frame_len - 1:]
+                if corr[0] <= 0:
+                    continue
+                seg = corr[min_lag:min(max_lag, len(corr))]
+                if len(seg) == 0:
+                    continue
+                peak_idx = int(np.argmax(seg))
+                if seg[peak_idx] > 0.35 * corr[0]:
+                    f0s.append(sr / float(min_lag + peak_idx))
+            return float(np.median(f0s)) if f0s else 135.0
+
+        target_f0 = checkpoint.get('target_f0')
+        auto_semitones = 0.0
+        if target_f0:
+            src_f0 = estimate_f0_np(y_raw[:min(len(y_raw), sample_rate * 15)], sample_rate)
+            auto_semitones = float(np.clip(12.0 * np.log2(float(target_f0) / max(src_f0, 50.0)), -8.0, 8.0))
+
+        total_pitch = auto_semitones + float(${pitch})
+        tmp_in_wav = '/content/rvc_tmp_infer/input_shifted.wav'
+        if abs(total_pitch) >= 0.35:
+            ratio = 2.0 ** (total_pitch / 12.0)
+            tempo = max(0.5, min(2.0, 1.0 / ratio))
+            proc1 = subprocess.run(
+                ['ffmpeg', '-y', '-i', raw_in_wav, '-af', f'asetrate={sample_rate*ratio:.2f},aresample={sample_rate},atempo={tempo:.4f}', tmp_in_wav],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+            )
+            if proc1.returncode == 0 and os.path.exists(tmp_in_wav):
+                y_np, _ = sf.read(tmp_in_wav, dtype='float32')
+            else:
+                y_np = y_raw
         else:
             y_np = y_raw
-    else:
-        y_np = y_raw
 
-    if y_np.ndim > 1:
-        y_np = y_np.mean(axis=1)
+        if y_np.ndim > 1:
+            y_np = y_np.mean(axis=1)
 
-    waveform = torch.from_numpy(y_np).unsqueeze(0).to(device)  # [1, N]
+        waveform = torch.from_numpy(y_np).unsqueeze(0).to(device)
+        n_fft = 1024
+        hop_length = 256
+        window = torch.hann_window(n_fft, device=device)
+        stft = torch.stft(waveform, n_fft=n_fft, hop_length=hop_length, window=window, return_complex=True)
+        mag = stft.abs()
+        phase = stft / (mag + 1e-8)
 
-    # Phase-preserving STFT + Neural Spectral-Envelope / Formant Transfer
-    n_fft = 1024
-    hop_length = 256
-    window = torch.hann_window(n_fft, device=device)
-    stft = torch.stft(waveform, n_fft=n_fft, hop_length=hop_length, window=window, return_complex=True)  # [1, 513, T]
-    mag = stft.abs()
-    phase = stft / (mag + 1e-8)
+        if 'target_mel_mean' in checkpoint and 'target_mel_std' in checkpoint:
+            target_mean = torch.tensor(checkpoint['target_mel_mean'], device=device, dtype=torch.float32).view(1, 80, 1)
+            target_std = torch.tensor(checkpoint['target_mel_std'], device=device, dtype=torch.float32).view(1, 80, 1)
+            fbanks = torchaudio.functional.melscale_fbanks(
+                n_freqs=n_fft // 2 + 1, f_min=0.0, f_max=sample_rate / 2.0, n_mels=80, sample_rate=sample_rate
+            ).to(device)
+            mel_energy = torch.matmul(mag.transpose(1, 2), fbanks).transpose(1, 2)
+            src_log_mel = torch.log(mel_energy + 1e-5)
+            src_mean = src_log_mel.mean(dim=(0, 2), keepdim=True)
+            src_std = src_log_mel.std(dim=(0, 2), keepdim=True).clamp(min=1e-3)
+            norm_src = (src_log_mel - src_mean) / src_std
+            with torch.no_grad():
+                pred_norm = model(norm_src)
+            target_log_mel = pred_norm * target_std + target_mean
+            delta_mel = (target_log_mel - src_log_mel).clamp(-1.2, 1.2)
+            ratio_mel = torch.exp(delta_mel)
+            fb_norm = fbanks / (fbanks.sum(dim=1, keepdim=True) + 1e-6)
+            ratio_freq = torch.matmul(ratio_mel.transpose(1, 2), fb_norm.t()).transpose(1, 2)
+            new_mag = mag * (0.35 + 0.65 * ratio_freq.clamp(0.4, 2.2))
+        else:
+            new_mag = mag
 
-    if 'target_mel_mean' in checkpoint and 'target_mel_std' in checkpoint:
-        target_mean = torch.tensor(checkpoint['target_mel_mean'], device=device, dtype=torch.float32).view(1, 80, 1)
-        target_std = torch.tensor(checkpoint['target_mel_std'], device=device, dtype=torch.float32).view(1, 80, 1)
+        reconstructed = torch.istft(new_mag * phase, n_fft=n_fft, hop_length=hop_length, window=window, length=waveform.shape[-1])
+        out_np = reconstructed.squeeze(0).detach().cpu().numpy().astype(np.float32)
 
-        fbanks = torchaudio.functional.melscale_fbanks(
-            n_freqs=n_fft // 2 + 1, f_min=0.0, f_max=sample_rate / 2.0, n_mels=80, sample_rate=sample_rate
-        ).to(device)  # [513, 80]
+        peak = float(np.max(np.abs(out_np))) if len(out_np) > 0 else 0.0
+        if peak > 1e-4:
+            out_np = np.clip(out_np * (0.88 / peak), -1.0, 1.0)
 
-        mel_energy = torch.matmul(mag.transpose(1, 2), fbanks).transpose(1, 2)  # [1, 80, T]
-        src_log_mel = torch.log(mel_energy + 1e-5)
-        src_mean = src_log_mel.mean(dim=(0, 2), keepdim=True)
-        src_std = src_log_mel.std(dim=(0, 2), keepdim=True).clamp(min=1e-3)
+        sf.write(out_path, out_np, sample_rate)
 
-        norm_src = (src_log_mel - src_mean) / src_std
-        with torch.no_grad():
-            pred_norm = model(norm_src)
+        import base64
+        with open(out_path, 'rb') as f:
+            audio_b64 = base64.b64encode(f.read()).decode('utf-8')
 
-        # Blend predicted target spectral envelope with target speaker statistics
-        target_log_mel = pred_norm * target_std + target_mean
-        delta_mel = (target_log_mel - src_log_mel).clamp(-1.2, 1.2)
-        ratio_mel = torch.exp(delta_mel)  # [1, 80, T]
+        file_size = os.path.getsize(out_path)
+        print(json.dumps({
+            "status": "inference_complete",
+            "output_file": out_path,
+            "sample_rate": sample_rate,
+            "file_size_kb": round(file_size / 1024, 1),
+            "audio_base64": audio_b64
+        }), flush=True)
 
-        # Project mel ratio smoothly back to linear STFT bins
-        fb_norm = fbanks / (fbanks.sum(dim=1, keepdim=True) + 1e-6)  # [513, 80]
-        ratio_freq = torch.matmul(ratio_mel.transpose(1, 2), fb_norm.t()).transpose(1, 2)  # [1, 513, T]
-        new_mag = mag * (0.35 + 0.65 * ratio_freq.clamp(0.4, 2.2))
-    else:
-        new_mag = mag
-
-    reconstructed = torch.istft(new_mag * phase, n_fft=n_fft, hop_length=hop_length, window=window, length=waveform.shape[-1])
-    out_np = reconstructed.squeeze(0).detach().cpu().numpy().astype(np.float32)
-
-    # Normalize safely to prevent clipping/silence
-    peak = float(np.max(np.abs(out_np))) if len(out_np) > 0 else 0.0
-    if peak > 1e-4:
-        out_np = np.clip(out_np * (0.88 / peak), -1.0, 1.0)
-
-    sf.write(out_path, out_np, sample_rate)
-
-    import base64
-    with open(out_path, 'rb') as f:
-        audio_b64 = base64.b64encode(f.read()).decode('utf-8')
-
-    file_size = os.path.getsize(out_path)
-    print(json.dumps({
-        "status": "inference_complete",
-        "output_file": out_path,
-        "sample_rate": sample_rate,
-        "file_size_kb": round(file_size / 1024, 1),
-        "audio_base64": audio_b64
-    }), flush=True)
+    _run_infer()
 `;
 }
 
