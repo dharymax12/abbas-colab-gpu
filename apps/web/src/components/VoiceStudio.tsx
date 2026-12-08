@@ -1089,12 +1089,12 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
 
   if (!authenticated || !hasRuntime) {
     return (
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6">
+      <div className="glass-card-indigo rounded-2xl p-5 md:p-6">
         <h2 className="text-lg font-bold text-white flex items-center gap-2 mb-3">
           <Mic className="w-5 h-5 text-indigo-400" /> استوديو محاكاة الأصوات (Voice Studio)
         </h2>
         <div className="flex items-center gap-2 text-amber-400 bg-amber-500/10 border border-amber-500/20 p-3 rounded-xl text-sm">
-          <AlertTriangle className="w-4 h-4" />
+          <AlertTriangle className="w-4 h-4 shrink-0" />
           {!authenticated ? 'يرجى ربط حساب Google أولاً.' : 'يرجى تخصيص بيئة T4 GPU أولاً.'}
         </div>
       </div>
@@ -1110,28 +1110,31 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
   ];
 
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl shadow-sm overflow-hidden">
+    <div className="glass-card-indigo rounded-2xl overflow-hidden">
       {/* Header */}
-      <div className="flex items-center justify-between p-5 pb-4 border-b border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-3 p-5 pb-4 border-b border-slate-800/60">
         <div>
           <h2 className="text-lg font-bold text-white flex items-center gap-2">
             <Mic className="w-5 h-5 text-indigo-400" />
-            استوديو محاكاة الأصوات — RVC على T4 GPU
+            استوديو محاكاة الأصوات — Seed-VC على T4 GPU
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
             رفع أصوات، تدريب نماذج، حفظها في Google Drive، ومحاكاة أي صوت مباشرةً من داخل بيئة Colab T4
           </p>
         </div>
+        <span className="text-xs px-3 py-1 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-500/30 font-medium">
+          أداء فائق على T4
+        </span>
       </div>
 
       {/* Tabs */}
-      <div className="flex flex-wrap border-b border-slate-800">
+      <div className="tabs-scroll gap-1.5 p-2.5 border-b border-slate-800/60 bg-slate-950/30">
         {tabs.map(t => (
           <button key={t.id} onClick={() => handleTabChange(t.id)}
-            className={`flex items-center gap-1.5 px-4 py-3 text-sm font-medium transition-colors cursor-pointer
+            className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-sm font-medium whitespace-nowrap shrink-0 transition-all cursor-pointer
               ${activeTab === t.id
-                ? 'text-indigo-400 border-b-2 border-indigo-500 bg-indigo-500/5'
-                : 'text-slate-400 hover:text-white'}`}
+                ? 'btn-glow-indigo text-white'
+                : 'text-slate-400 hover:text-white bg-slate-800/50 border border-slate-700/60'}`}
           >
             {t.icon}{t.label}
           </button>

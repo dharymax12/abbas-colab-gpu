@@ -18,9 +18,9 @@ export const StatusCards: React.FC<StatusCardsProps> = ({
   runtimesCount,
 }) => {
   return (
-    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
       {/* Card 1: Google Connection */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm">
+      <div className={`${authenticated ? 'glass-card-emerald' : 'glass-card'} rounded-2xl p-4 md:p-5`}>
         <div className="flex items-center justify-between mb-3">
           <span className="text-xs font-medium text-slate-400">حساب Google & OAuth</span>
           <div className={`p-2 rounded-xl ${authenticated ? 'bg-emerald-500/10 text-emerald-400' : 'bg-slate-800 text-slate-400'}`}>
@@ -48,7 +48,7 @@ export const StatusCards: React.FC<StatusCardsProps> = ({
       </div>
 
       {/* Card 2: GPU Eligibility */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm">
+      <div className={`${t4Eligible ? 'glass-card-emerald' : 'glass-card'} rounded-2xl p-4 md:p-5`}>
         <div className="flex items-center justify-between mb-3">
           <span className="text-xs font-medium text-slate-400">أهلية NVIDIA T4</span>
           <div className={`p-2 rounded-xl ${t4Eligible ? 'bg-emerald-500/10 text-emerald-400' : 'bg-slate-800 text-slate-400'}`}>
@@ -72,7 +72,7 @@ export const StatusCards: React.FC<StatusCardsProps> = ({
       </div>
 
       {/* Card 3: Active Runtime */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm">
+      <div className={`${activeRuntime ? 'glass-card-indigo' : 'glass-card'} rounded-2xl p-4 md:p-5`}>
         <div className="flex items-center justify-between mb-3">
           <span className="text-xs font-medium text-slate-400">حالة بيئة العمل (Runtime)</span>
           <div className={`p-2 rounded-xl ${activeRuntime ? 'bg-indigo-500/10 text-indigo-400' : 'bg-slate-800 text-slate-400'}`}>
@@ -92,7 +92,7 @@ export const StatusCards: React.FC<StatusCardsProps> = ({
       </div>
 
       {/* Card 4: Total Runtimes */}
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 shadow-sm">
+      <div className="glass-card rounded-2xl p-4 md:p-5">
         <div className="flex items-center justify-between mb-3">
           <span className="text-xs font-medium text-slate-400">إجمالي البيئات النشطة</span>
           <div className="p-2 rounded-xl bg-slate-800 text-slate-400">

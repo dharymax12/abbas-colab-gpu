@@ -266,7 +266,7 @@ export const App: React.FC = () => {
       />
 
       {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-6 space-y-6">
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 md:p-6 space-y-6">
         {/* Status Overview Cards */}
         <StatusCards
           authenticated={authStatus.authenticated}
@@ -308,20 +308,28 @@ export const App: React.FC = () => {
         <SpecsViewer specsData={specsData} />
 
         {/* App Purpose & Compliance Overview (visible to users & Google reviewers) */}
-        <section className="bg-slate-900/70 border border-slate-800 rounded-2xl p-6 text-xs text-slate-300 space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="glass-card-indigo rounded-2xl p-5 flex items-start gap-4">
+            <div className="w-10 h-10 rounded-xl bg-indigo-500/20 border border-indigo-500/30 flex items-center justify-center text-indigo-300 shrink-0 font-bold">
+              AI
+            </div>
             <div className="space-y-1.5">
               <h3 className="text-sm font-bold text-white">عن تطبيق Abbas Colab GPU</h3>
-              <p className="text-slate-400 leading-relaxed">
+              <p className="text-xs text-slate-400 leading-relaxed">
                 منصة ويب مخصصة للمعالجة الصوتية فقط (تحويل الأصوات وتحويل النص إلى كلام) عبر ربط حسابك الشخصي في
                 Google Colab (T4 GPU) ومجلد <span className="font-mono text-indigo-300">abbas-colab-gpu</span> في
                 Google Drive. التطبيق لا يُنشئ صوراً أو مقاطع فيديو، ويحظر تماماً أي استخدام غير قانوني أو غير
                 توافقي (بما في ذلك المحتوى الحميمي غير التوافقي AI NCII أو انتحال الهوية).
               </p>
             </div>
-            <div className="space-y-1.5" dir="ltr">
+          </div>
+          <div className="glass-card rounded-2xl p-5 flex items-start gap-4" dir="ltr">
+            <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0 font-mono text-xs font-bold">
+              ToS
+            </div>
+            <div className="space-y-1.5">
               <h3 className="text-sm font-bold text-white">About Abbas Colab GPU &amp; Compliance</h3>
-              <p className="text-slate-400 leading-relaxed">
+              <p className="text-xs text-slate-400 leading-relaxed">
                 Abbas Colab GPU is an <strong>audio-only</strong> voice synthesis and speech conversion tool that
                 connects your own Google account to your authorized Google Colab T4 GPU runtime and a dedicated
                 <span className="font-mono text-indigo-300"> abbas-colab-gpu</span> folder in your Google Drive.

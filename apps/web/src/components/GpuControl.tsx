@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, RefreshCw, Trash2, AlertTriangle, Loader2 } from 'lucide-react';
+import { Play, RefreshCw, Trash2, AlertTriangle, Loader2, Rocket } from 'lucide-react';
 
 interface GpuControlProps {
   authenticated: boolean;
@@ -27,15 +27,20 @@ export const GpuControl: React.FC<GpuControlProps> = ({
   creationProgress,
 }) => {
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 shadow-sm">
-      <div className="flex items-center justify-between mb-6 pb-4 border-b border-slate-800">
-        <div>
-          <h2 className="text-lg font-bold text-white flex items-center gap-2">
-            لوحة التحكم في بيئة Colab & GPU
-          </h2>
-          <p className="text-xs text-slate-400 mt-1">
-            إدارة دورة حياة بيئة العمل والتأكد من أهلية بطاقة NVIDIA T4
-          </p>
+    <div className="hero-gpu-card rounded-2xl p-5 md:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 mb-5 pb-4 border-b border-slate-800/60">
+        <div className="flex items-center gap-4">
+          <div className="hidden md:flex w-12 h-12 rounded-2xl bg-indigo-500/10 border border-indigo-500/30 items-center justify-center text-indigo-400 shrink-0">
+            <Rocket className="w-6 h-6" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-white flex items-center gap-2">
+              لوحة التحكم في بيئة Colab &amp; GPU
+            </h2>
+            <p className="text-xs text-slate-400 mt-1">
+              ابدأ رحلتك في معالجة الصوتيات وتخصيص بطاقة NVIDIA T4 عبر Google Colab API
+            </p>
+          </div>
         </div>
 
         {creationProgress && (
@@ -61,7 +66,7 @@ export const GpuControl: React.FC<GpuControlProps> = ({
         <button
           onClick={onCreateRuntime}
           disabled={!authenticated || !t4Eligible || Boolean(activeRuntime) || isCreating}
-          className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-medium px-5 py-2.5 rounded-xl text-sm transition-all shadow-md shadow-emerald-950/40 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          className="flex items-center gap-2 btn-glow-emerald text-white font-medium px-5 py-2.5 rounded-xl text-sm transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
         >
           {isCreating ? (
             <Loader2 className="w-4 h-4 animate-spin" />

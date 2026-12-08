@@ -14,12 +14,15 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
   error,
 }) => {
   return (
-    <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-sm flex flex-col h-[460px]">
+    <div className="glass-card rounded-2xl overflow-hidden flex flex-col h-[460px]">
       {/* Console Header */}
       <div className="bg-slate-950 px-5 py-3 border-b border-slate-800 flex items-center justify-between">
         <div className="flex items-center gap-2 text-sm font-semibold text-slate-200">
           <Terminal className="w-4 h-4 text-emerald-400" />
-          <span>وحدة تنفيذ Jupyter ومخرجات GPU</span>
+          <span>وحدة السجل وتنفيذ Jupyter</span>
+          <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+            متصل
+          </span>
         </div>
 
         {gpuResult && (
