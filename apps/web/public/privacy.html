@@ -43,25 +43,25 @@
     <p class="meta">Effective Date: December 5, 2026 · Contact: <a href="mailto:dharymax@gmail.com">dharymax@gmail.com</a></p>
 
     <p>
-      <strong>Abbas Colab GPU</strong> (<a href="https://abbascolab-gpu.web.app/">https://abbascolab-gpu.web.app/</a>)
-      is a web application that connects your own Google account to Google Colaboratory and Google Drive so you can
-      provision your authorized Colab GPU runtime and train or run voice conversion models on your own audio files.
+      <strong>Abbas Colab GPU</strong> (<a href="https://yaamoeen.site/">https://yaamoeen.site/</a>)
+      is an <strong>audio-only</strong> web application that connects your own Google account to Google Colaboratory and Google Drive so you can
+      provision your authorized Colab GPU runtime and train or run voice conversion models on your own audio files. We do not generate images or video, and we strictly prohibit AI-generated Non-Consensual Intimate Imagery (AI NCII).
     </p>
 
-    <h2>1. Google User Data We Access</h2>
-    <p>When you sign in with Google OAuth 2.0, we request only the permissions needed to operate the application features you trigger:</p>
+    <h2>1. Google User Data We Collect and Access</h2>
+    <p>When you sign in with Google OAuth 2.0, we collect and access only the minimum data required to provide the features you explicitly initiate:</p>
     <ul>
-      <li><strong>Profile &amp; Email (<code>userinfo.profile</code>, <code>userinfo.email</code>, <code>openid</code>):</strong> Used to display your name, email address, and profile avatar in the dashboard header.</li>
-      <li><strong>Google Colaboratory (<code>https://www.googleapis.com/auth/colaboratory</code>):</strong> Used strictly to check runtime eligibility, allocate/terminate your own Colab T4 GPU runtime, and execute your voice training and inference scripts on your runtime.</li>
-      <li><strong>Google Drive (<code>https://www.googleapis.com/auth/drive</code>):</strong> Used strictly at your direction to create and manage a dedicated folder named <code>abbas-colab-gpu</code> in your Google Drive, save your uploaded training audio and trained <code>.pth</code> model files, and load audio files from a folder you choose in your Google Drive into your active Colab runtime.</li>
+      <li><strong>Basic Profile &amp; Email (<code>userinfo.profile</code>, <code>userinfo.email</code>, <code>openid</code>):</strong> Your name, email address, and profile photo URL are used solely to identify your active session and display your account in the application header.</li>
+      <li><strong>Google Colaboratory (<code>https://www.googleapis.com/auth/colaboratory</code>):</strong> Used strictly to inspect your Colab runtime eligibility, create/manage/terminate your own Colab T4 GPU runtime, and run your voice synthesis and audio preprocessing scripts on your runtime.</li>
+      <li><strong>Google Drive (<code>https://www.googleapis.com/auth/drive</code>):</strong> Used strictly at your explicit direction to create and manage a dedicated folder named <code>abbas-colab-gpu</code> in your Google Drive, save your uploaded audio datasets and trained <code>.pth</code> voice models inside <code>abbas-colab-gpu/trained_models</code>, and load audio folders you select from your Drive into your active Colab runtime.</li>
     </ul>
 
     <h2>2. How We Use, Store, and Protect Your Data</h2>
     <ul>
-      <li><strong>Encrypted Session Storage:</strong> Your OAuth access and refresh tokens are encrypted server-side using AES-256-GCM and bound to an <code>HttpOnly</code>, <code>Secure</code> session cookie. Tokens are never exposed to client-side JavaScript or third parties.</li>
-      <li><strong>No Permanent Server Storage of Audio or Models:</strong> Audio files and trained voice models are processed on your Google Colab runtime and stored in your own Google Drive (<code>abbas-colab-gpu</code>). Our API server does not permanently archive your audio files or models.</li>
-      <li><strong>No Selling or Sharing:</strong> We do not sell, rent, trade, or share your Google user data with advertisers, data brokers, or third parties.</li>
-      <li><strong>No AI Training on User Data by Us:</strong> We do not use your Google Drive files or Google account data to train any generalized or third-party AI/ML models.</li>
+      <li><strong>Encrypted Session Storage:</strong> OAuth 2.0 access tokens and refresh tokens are encrypted server-side using AES-256-GCM and associated with an <code>HttpOnly</code>, <code>Secure</code> session cookie. Tokens are never exposed to client-side JavaScript or third parties.</li>
+      <li><strong>No Permanent Server Storage of Audio or Models:</strong> Your audio files and trained voice models are processed on your own Google Colab runtime and stored in your own Google Drive (<code>abbas-colab-gpu</code>). Our API server does not permanently store, archive, or inspect your audio files or models.</li>
+      <li><strong>No Selling, Renting, or Third-Party Sharing:</strong> We do not sell, rent, trade, transfer, or disclose your Google user data to advertisers, data brokers, analytics providers, or any third parties.</li>
+      <li><strong>No Human Access &amp; No General AI Training:</strong> We do not allow human review of your Drive files unless explicitly requested by you for support, and we never use your Google Drive files or Google account data to train third-party or generalized AI/ML models.</li>
     </ul>
 
     <h2>3. Google API Services User Data Policy Compliance</h2>

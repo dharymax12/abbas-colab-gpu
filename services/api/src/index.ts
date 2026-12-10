@@ -17,6 +17,8 @@ const allowedOrigins = [
   'http://localhost:5173',
   'https://abbascolab-gpu.web.app',
   'https://abbascolab-gpu.firebaseapp.com',
+  'https://yaamoeen.site',
+  'https://www.yaamoeen.site',
 ].filter(Boolean);
 
 app.use(
