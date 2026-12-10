@@ -511,8 +511,17 @@ else:
                     _f.write(_bg_txt)
 
             ref_path = '/content/rvc_tmp_infer/target_ref.wav'
+            ref_bytes = base64.b64decode(checkpoint['ref_audio_b64'])
             with open(ref_path, 'wb') as rf:
-                rf.write(base64.b64decode(checkpoint['ref_audio_b64']))
+                rf.write(ref_bytes)
+            # Trim target reference to 10s (optimal for Seed-VC DiT context window & Arabic clarity)
+            ref_10s = '/content/rvc_tmp_infer/target_ref_10s.wav'
+            proc_ref = subprocess.run(
+                ['ffmpeg', '-y', '-i', ref_path, '-t', '10', '-ac', '1', '-ar', '22050', ref_10s],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            )
+            if proc_ref.returncode == 0 and os.path.exists(ref_10s):
+                ref_path = ref_10s
 
             seed_out_dir = '/content/rvc_output/seed_vc_out'
             shutil.rmtree(seed_out_dir, ignore_errors=True)
@@ -524,11 +533,11 @@ else:
                 '--source', raw_in_wav,
                 '--target', ref_path,
                 '--output', seed_out_dir,
-                '--diffusion-steps', '25',
+                '--diffusion-steps', '35',
                 '--length-adjust', '1.0',
-                '--inference-cfg-rate', '0.7',
+                '--inference-cfg-rate', '0.5',
                 '--f0-condition', 'False',
-                '--auto-f0-adjust', 'True' if pitch_shift == 0 else 'False',
+                '--auto-f0-adjust', 'False',
                 '--semi-tone-shift', str(pitch_shift),
                 '--fp16', 'True' if device == 'cuda' else 'False',
             ]
