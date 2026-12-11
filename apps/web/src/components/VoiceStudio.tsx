@@ -127,6 +127,12 @@ const SetupTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
   );
 };
 
+const TRAINING_READING_SCRIPTS = [
+  'أهلاً بكم في اختبار التسجيل الصوتي لتدريب نموذج الذكاء الاصطناعي. أتحدث الآن بنبرة طبيعية وواضحة في مكان هادئ حتى يتمكن النظام من التقاط مخارج الحروف بدقة عالية. تشرق الشمس كل صباح لتنير الآفاق، وتجلب معها الأمل والعمل والنجاح في مختلف مجالات الحياة والتقنية الحديثة.',
+  'الذكاء الاصطناعي في معالجة الصوت يعتمد على وضوح النطق وتنوع الكلمات والجمل. قراءة هذا النص بصوت معتدل وهادئ تساعد النموذج على فهم طبقة صوتي ونبرتي الخاصة، سواء في الحديث السريع أو البطيء، مع الحفاظ على صفاء الصوت وخلوه من الضوضاء الخارجية.',
+  'في عالم التقنية المتسارع، نبتكر أدوات ذكية تساعدنا على الإبداع والتواصل بسهولة ومرونة. أسجل هذه العبارات العربية المتنوعة لتدريب صوتي الرقمي بجودة عالية، وأتأكد من وضوح الحروف والمدود والتوقفات الطبيعية بين الجمل.',
+];
+
 // ─── Tab: Train ────────────────────────────────────────────────
 const TrainTab: React.FC<{
   onLog: (m: string) => void;
@@ -134,11 +140,20 @@ const TrainTab: React.FC<{
   initialModelName?: string;
   initialResume?: boolean;
 }> = ({ onLog, onTrained, initialModelName = '', initialResume = false }) => {
-  const [sourceMode, setSourceMode] = useState<'local' | 'drive'>('local');
+  const [sourceMode, setSourceMode] = useState<'local' | 'mic' | 'drive'>('local');
   const [modelName, setModelName] = useState(initialModelName);
   const [resumeExisting, setResumeExisting] = useState(initialResume);
   const [epochs, setEpochs] = useState(100);
   const [file, setFile] = useState<File | null>(null);
+  const [scriptIndex, setScriptIndex] = useState(0);
+  const [readingText, setReadingText] = useState(TRAINING_READING_SCRIPTS[0]);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [micPreviewUrl, setMicPreviewUrl] = useState<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
   const [driveFolders, setDriveFolders] = useState<{ id: string; name: string }[]>([]);
   const [driveFolderInput, setDriveFolderInput] = useState('');
   const [loadingFolders, setLoadingFolders] = useState(false);
@@ -152,6 +167,69 @@ const TrainTab: React.FC<{
     setResumeExisting(initialResume);
   }, [initialModelName, initialResume]);
 
+  useEffect(() => {
+    return () => {
+      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
+      if (micPreviewUrl) URL.revokeObjectURL(micPreviewUrl);
+    };
+  }, [micPreviewUrl]);
+
+  const startTrainRecording = async () => {
+    setError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : 'audio/ogg';
+      const recorder = new MediaRecorder(stream, { mimeType });
+      recordChunksRef.current = [];
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+      };
+      recorder.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const ext = mimeType.includes('ogg') ? 'ogg' : 'webm';
+        const blob = new Blob(recordChunksRef.current, { type: mimeType });
+        const recordedFile = new File([blob], `mic_train_${Date.now()}.${ext}`, { type: mimeType });
+        setFile(recordedFile);
+        if (micPreviewUrl) URL.revokeObjectURL(micPreviewUrl);
+        setMicPreviewUrl(URL.createObjectURL(blob));
+        onLog(`🎙️ تم تسجيل صوت التدريب بنجاح (${recordedFile.name})`);
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecording(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = setInterval(() => {
+        setRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch (e: any) {
+      setError('تعذر الوصول إلى المايكروفون — يرجى السماح بصلاحية المايك في المتصفح.');
+      onLog(`❌ خطأ المايكروفون: ${e.message}`);
+    }
+  };
+
+  const stopTrainRecording = () => {
+    if (recordTimerRef.current) {
+      clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    }
+    setIsRecording(false);
+  };
+
+  const cycleReadingScript = () => {
+    const next = (scriptIndex + 1) % TRAINING_READING_SCRIPTS.length;
+    setScriptIndex(next);
+    setReadingText(TRAINING_READING_SCRIPTS[next]);
+  };
+
   const fetchDriveFolders = async () => {
     setLoadingFolders(true);
     try {
@@ -164,7 +242,7 @@ const TrainTab: React.FC<{
     }
   };
 
-  const handleModeSwitch = (mode: 'local' | 'drive') => {
+  const handleModeSwitch = (mode: 'local' | 'mic' | 'drive') => {
     setSourceMode(mode);
     setError(null);
     if (mode === 'drive' && driveFolders.length === 0) {
@@ -176,6 +254,7 @@ const TrainTab: React.FC<{
     const cleanModelName = modelName.trim();
     if (!cleanModelName) return setError('أدخل اسم النموذج');
     if (sourceMode === 'local' && !file) return setError('اختر ملف صوتي للتدريب');
+    if (sourceMode === 'mic' && !file) return setError('قم بتسجيل صوتك أولاً بقراءة النص الظاهر ثم إيقاف التسجيل');
     if (sourceMode === 'drive' && !driveFolderInput.trim()) return setError('اختر مجلداً أو أدخل مسار/رابط مجلد Google Drive');
     setError(null);
 
@@ -183,8 +262,8 @@ const TrainTab: React.FC<{
       // 1. Prepare audio in Colab + Drive
       setPhase('uploading'); setProgress(10);
 
-      if (sourceMode === 'local' && file) {
-        onLog(`📤 رفع الملف المحلي "${file.name}" إلى Colab وحفظه في Google Drive/${cleanModelName}…`);
+      if ((sourceMode === 'local' || sourceMode === 'mic') && file) {
+        onLog(`📤 رفع ${sourceMode === 'mic' ? 'التسجيل الصوتي' : 'الملف المحلي'} "${file.name}" إلى Colab وحفظه في Google Drive/${cleanModelName}…`);
         const b64 = await fileToBase64(file);
         const upRes = await apiPost('/voice/upload', {
           filename: file.name,
@@ -251,30 +330,42 @@ const TrainTab: React.FC<{
       {/* Training Source Toggle */}
       <div>
         <label className="block text-xs text-slate-400 mb-2">مصدر الصوت للتدريب</label>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <button
             type="button"
             onClick={() => handleModeSwitch('local')}
-            className={`flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
               sourceMode === 'local'
                 ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300'
                 : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
             }`}
           >
             <Upload className="w-4 h-4" />
-            رفع ملف محلي (يُحفظ في Drive باسم النموذج)
+            رفع ملف محلي
+          </button>
+          <button
+            type="button"
+            onClick={() => handleModeSwitch('mic')}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
+              sourceMode === 'mic'
+                ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300'
+                : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Mic className="w-4 h-4" />
+            التسجيل الصوتي (نص مقروء)
           </button>
           <button
             type="button"
             onClick={() => handleModeSwitch('drive')}
-            className={`flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
               sourceMode === 'drive'
                 ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300'
                 : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
             }`}
           >
             <FolderOpen className="w-4 h-4" />
-            التدريب من مجلد في Google Drive
+            من مجلد في Google Drive
           </button>
         </div>
       </div>
@@ -321,6 +412,61 @@ const TrainTab: React.FC<{
           </div>
           <input ref={fileRef} type="file" accept=".wav,.mp3,.m4a,.ogg,.flac" className="hidden"
             onChange={e => setFile(e.target.files?.[0] || null)} />
+        </div>
+      ) : sourceMode === 'mic' ? (
+        <div className="space-y-3 bg-slate-800/50 border border-indigo-500/30 rounded-xl p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-sm font-medium text-white">اقرأ النص التالي بصوت واضح أثناء التسجيل (يفضل 15–30 ثانية)</p>
+              <p className="text-xs text-slate-400 mt-0.5">يمكنك تعديل النص أو تغييره قبل بدء التسجيل</p>
+            </div>
+            <button
+              type="button"
+              onClick={cycleReadingScript}
+              className="text-xs text-indigo-300 hover:text-white bg-indigo-500/10 border border-indigo-500/30 px-3 py-1.5 rounded-lg cursor-pointer transition-all"
+            >
+              تغيير النص المقترح
+            </button>
+          </div>
+
+          <textarea
+            rows={4}
+            value={readingText}
+            onChange={e => setReadingText(e.target.value)}
+            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 text-sm text-slate-100 leading-relaxed focus:outline-none focus:border-indigo-500"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            {!isRecording ? (
+              <button
+                type="button"
+                onClick={startTrainRecording}
+                className="flex items-center gap-2 bg-rose-600 hover:bg-rose-500 text-white px-4 py-2 rounded-xl text-sm font-medium cursor-pointer transition-all"
+              >
+                <Mic className="w-4 h-4" /> بدء التسجيل الصوتي
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={stopTrainRecording}
+                className="flex items-center gap-2 bg-slate-700 hover:bg-slate-600 text-rose-300 border border-rose-500/40 px-4 py-2 rounded-xl text-sm font-medium cursor-pointer animate-pulse"
+              >
+                <Square className="w-4 h-4 fill-current" /> إيقاف التسجيل ({String(Math.floor(recordSeconds / 60)).padStart(2, '0')}:{String(recordSeconds % 60).padStart(2, '0')})
+              </button>
+            )}
+            {file && !isRecording && (
+              <span className="text-xs text-emerald-400">
+                ✅ جاهز للتدريب: {file.name} ({(file.size / 1024).toFixed(0)} KB)
+              </span>
+            )}
+          </div>
+
+          {micPreviewUrl && file && (
+            <div className="space-y-1.5 pt-2 border-t border-slate-700">
+              <p className="text-xs text-slate-300">استمع لتسجيلك قبل بدء التدريب:</p>
+              <audio controls className="w-full" src={micPreviewUrl} />
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-3 bg-slate-800/50 border border-slate-700 rounded-xl p-4">
