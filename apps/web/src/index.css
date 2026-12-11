@@ -409,3 +409,13 @@ table {
 ::-webkit-scrollbar-thumb:hover {
   background: #334155;
 }
+/* Bottom Voice Studio and Execution Console workspace */
+.bottom-workspace-grid { display: grid; grid-template-columns: 1fr; gap: 1.5rem; align-items: start; }
+@media (min-width: 1024px) { .bottom-workspace-grid { grid-template-columns: 1fr; } }
+
+
+.h-auto { height: auto; }
+.transition-all { transition: all 200ms ease; }
+.transition-transform { transition: transform 200ms ease; }
+.duration-200 { transition-duration: 200ms; }
+.rotate-180 { transform: rotate(180deg); }

@@ -117,3 +117,17 @@ export async function testGpu(runtimeName?: string): Promise<{
   }
   return res.json();
 }
+
+export async function setupVoiceEnvironment(runtimeName?: string): Promise<{ success: boolean; message: string; details?: any; stdout?: string; stderr?: string }> {
+  const res = await fetch(`${API_BASE}/voice/setup`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ runtimeName }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'فشل تثبيت مكتبات بيئة الأصوات');
+  }
+  return res.json();
+}

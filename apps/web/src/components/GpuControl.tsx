@@ -1,8 +1,9 @@
 import React from 'react';
-import { Play, RefreshCw, Trash2, AlertTriangle, Loader2, Rocket } from 'lucide-react';
+import { Play, RefreshCw, Trash2, AlertTriangle, Loader2, Rocket, WandSparkles, Settings, Lock } from 'lucide-react';
 
 interface GpuControlProps {
   authenticated: boolean;
+  hasColabScope: boolean;
   t4Eligible: boolean;
   isCheckingSpecs: boolean;
   isCreating: boolean;
@@ -11,11 +12,15 @@ interface GpuControlProps {
   onCheckSpecs: () => void;
   onCreateRuntime: () => void;
   onDeleteRuntime: () => void;
+  onOpenSetup: () => void;
+  onInstallLibraries: () => void;
+  isInstallingLibraries: boolean;
   creationProgress?: string;
 }
 
 export const GpuControl: React.FC<GpuControlProps> = ({
   authenticated,
+  hasColabScope,
   t4Eligible,
   isCheckingSpecs,
   isCreating,
@@ -24,6 +29,9 @@ export const GpuControl: React.FC<GpuControlProps> = ({
   onCheckSpecs,
   onCreateRuntime,
   onDeleteRuntime,
+  onOpenSetup,
+  onInstallLibraries,
+  isInstallingLibraries,
   creationProgress,
 }) => {
   return (
@@ -52,31 +60,49 @@ export const GpuControl: React.FC<GpuControlProps> = ({
       </div>
 
       <div className="flex flex-wrap items-center gap-3">
-        {/* Button 1: Check Specs */}
+        {/* Setup wizard always comes first */}
+        <button
+          onClick={onOpenSetup}
+          disabled={!authenticated || !hasColabScope}
+          className="flex items-center gap-2 btn-glow-indigo text-white font-medium px-4 py-2.5 rounded-xl text-sm transition-all border border-indigo-500/30 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          title="تشغيل معالج الإعداد وفحص التثبيت من جديد"
+        >
+          <WandSparkles className="w-4 h-4" />
+          <span>معالج الإعداد</span>
+        </button>
+
+        {/* Environment actions become read-only while an active runtime is running */}
         <button
           onClick={onCheckSpecs}
-          disabled={!authenticated || isCheckingSpecs}
+          disabled={!authenticated || isCheckingSpecs || Boolean(activeRuntime)}
           className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium px-4 py-2.5 rounded-xl text-sm transition-all border border-slate-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          title={activeRuntime ? 'غير متاح للقراءة أثناء تشغيل بيئة عمل' : 'فحص أهلية بطاقة T4'}
         >
-          <RefreshCw className={`w-4 h-4 ${isCheckingSpecs ? 'animate-spin text-emerald-400' : ''}`} />
+          {Boolean(activeRuntime) ? <Lock className="w-4 h-4" /> : <RefreshCw className={`w-4 h-4 ${isCheckingSpecs ? 'animate-spin text-emerald-400' : ''}`} />}
           <span>فحص أهلية T4 (runtimespecs)</span>
         </button>
 
-        {/* Button 2: Create T4 Runtime */}
         <button
           onClick={onCreateRuntime}
           disabled={!authenticated || !t4Eligible || Boolean(activeRuntime) || isCreating}
           className="flex items-center gap-2 btn-glow-emerald text-white font-medium px-5 py-2.5 rounded-xl text-sm transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          title={activeRuntime ? 'يجب إنهاء بيئة العمل الحالية قبل تخصيص بيئة جديدة' : 'تخصيص بيئة T4 جديدة'}
         >
-          {isCreating ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
-            <Play className="w-4 h-4 fill-current" />
-          )}
+          {Boolean(activeRuntime) ? <Lock className="w-4 h-4" /> : isCreating ? <Loader2 className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4 fill-current" />}
           <span>تخصيص بيئة T4 جديدة</span>
         </button>
 
-        {/* Button 3: Delete Runtime */}
+        <button
+          onClick={onInstallLibraries}
+          disabled={!authenticated || Boolean(activeRuntime) || isInstallingLibraries}
+          className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium px-4 py-2.5 rounded-xl text-sm transition-all border border-slate-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          title={activeRuntime ? 'المكتبات محمية للقراءة فقط أثناء تشغيل البيئة' : 'تثبيت مكتبات RVC على T4'}
+        >
+          {Boolean(activeRuntime) ? <Lock className="w-4 h-4" /> : isInstallingLibraries ? <Loader2 className="w-4 h-4 animate-spin" /> : <Settings className="w-4 h-4" />}
+          <span>{isInstallingLibraries ? 'جاري تثبيت المكتبات…' : 'تثبيت مكتبات RVC على T4'}</span>
+        </button>
+
+        {/* Delete remains available to end the active runtime */}
         {activeRuntime && (
           <button
             onClick={onDeleteRuntime}
@@ -88,7 +114,7 @@ export const GpuControl: React.FC<GpuControlProps> = ({
             ) : (
               <Trash2 className="w-4 h-4" />
             )}
-            <span>إنهاء وحذف بيئة العمل</span>
+            <span>إنهاء بيئة العمل</span>
           </button>
         )}
       </div>

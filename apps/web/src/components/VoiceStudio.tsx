@@ -1,7 +1,7 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import {
   Mic, Upload, Play, Download,
-  Loader2, CheckCircle2, AlertTriangle, Settings,
+  Loader2, CheckCircle2, AlertTriangle,
   Music, Wand2, List, ChevronDown, ChevronUp,
   HardDrive, FolderOpen, Trash2, ExternalLink, Square, Type
 } from 'lucide-react';
@@ -76,61 +76,12 @@ interface DriveFile {
   webViewLink?: string;
 }
 
-type TabId = 'setup' | 'train' | 'infer' | 'models' | 'drive';
-
-// ─── Tab: Setup ────────────────────────────────────────────────
-const SetupTab: React.FC<{ onLog: (m: string) => void }> = ({ onLog }) => {
-  const [loading, setLoading] = useState(false);
-  const [done, setDone] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  const handleSetup = async () => {
-    setLoading(true); setError(null);
-    onLog('⏳ جاري تثبيت مكتبات RVC على T4 GPU… (قد يستغرق 3–5 دقائق)');
-    try {
-      const res = await apiPost('/voice/setup', {});
-      if (res.success) { setDone(true); onLog('✅ تم تثبيت مكتبات RVC بنجاح!'); }
-      else {
-        const errDetails = [res.stderr, res.stdout].filter(Boolean).join('\n') || res.message || 'فشل التثبيت';
-        setError(res.stderr || res.stdout || res.message || 'فشل التثبيت');
-        onLog(`❌ ${errDetails}`);
-      }
-    } catch (e: any) { setError(e.message); onLog(`❌ ${e.message}`); }
-    finally { setLoading(false); }
-  };
-
-  return (
-    <div className="space-y-4">
-      <p className="text-slate-400 text-sm">
-        قبل الاستخدام، يجب تثبيت مكتبات <span className="text-indigo-400 font-mono">Seed-VC / torchaudio / edge-tts</span> على بيئة Colab T4.
-        هذه الخطوة تُنفَّذ مرة واحدة فقط لكل جلسة.
-      </p>
-      {done && (
-        <div className="flex items-center gap-2 text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 p-3 rounded-xl">
-          <CheckCircle2 className="w-4 h-4" />
-          <span>المكتبات مثبتة وجاهزة على T4 GPU</span>
-        </div>
-      )}
-      {error && (
-        <div className="text-rose-400 bg-rose-500/10 border border-rose-500/20 p-3 rounded-xl text-sm">
-          {error}
-        </div>
-      )}
-      <button
-        onClick={handleSetup} disabled={loading || done}
-        className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-medium px-5 py-2.5 rounded-xl text-sm transition-all cursor-pointer disabled:cursor-not-allowed"
-      >
-        {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Settings className="w-4 h-4" />}
-        {done ? 'تم التثبيت' : loading ? 'جاري التثبيت…' : 'تثبيت مكتبات RVC على T4'}
-      </button>
-    </div>
-  );
-};
+type TabId = 'train' | 'infer' | 'models' | 'drive';
 
 const TRAINING_READING_SCRIPTS = [
-  'أهلاً بكم في اختبار التسجيل الصوتي لتدريب نموذج الذكاء الاصطناعي. أتحدث الآن بنبرة طبيعية وواضحة في مكان هادئ حتى يتمكن النظام من التقاط مخارج الحروف بدقة عالية. تشرق الشمس كل صباح لتنير الآفاق، وتجلب معها الأمل والعمل والنجاح في مختلف مجالات الحياة والتقنية الحديثة.',
-  'الذكاء الاصطناعي في معالجة الصوت يعتمد على وضوح النطق وتنوع الكلمات والجمل. قراءة هذا النص بصوت معتدل وهادئ تساعد النموذج على فهم طبقة صوتي ونبرتي الخاصة، سواء في الحديث السريع أو البطيء، مع الحفاظ على صفاء الصوت وخلوه من الضوضاء الخارجية.',
-  'في عالم التقنية المتسارع، نبتكر أدوات ذكية تساعدنا على الإبداع والتواصل بسهولة ومرونة. أسجل هذه العبارات العربية المتنوعة لتدريب صوتي الرقمي بجودة عالية، وأتأكد من وضوح الحروف والمدود والتوقفات الطبيعية بين الجمل.',
+  '????? ???? ?? ?? ????? ???? ????? ?? ?? ?? ?????? ?????? ??????? ?????? ????? ???????? ????? ?????? ?????????.',
+  '????? ???? ???? ???? ??????? ????? ??? ???? ??????? ??????? ??????? ???????.',
+  '????? ?????? ????? ??? ????? ??????? ???? ???? ???? ???? ???? ????? ?????? ??????.',
 ];
 
 // ─── Tab: Train ────────────────────────────────────────────────
@@ -1185,7 +1136,7 @@ interface VoiceStudioProps {
 }
 
 export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRuntime, runtimeName, onRuntimeLost }) => {
-  const [activeTab, setActiveTab] = useState<TabId>('setup');
+  const [activeTab, setActiveTab] = useState<TabId>('train');
   const [models, setModels] = useState<VoiceModel[]>([]);
   const [inferModelName, setInferModelName] = useState('');
   const [trainModelName, setTrainModelName] = useState('');
@@ -1248,7 +1199,6 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
   }
 
   const tabs: { id: TabId; label: string; icon: React.ReactNode }[] = [
-    { id: 'setup', label: 'الإعداد', icon: <Settings className="w-4 h-4" /> },
     { id: 'train', label: 'تدريب نموذج', icon: <Mic className="w-4 h-4" /> },
     { id: 'infer', label: 'محاكاة الصوت', icon: <Wand2 className="w-4 h-4" /> },
     { id: 'models', label: 'النماذج', icon: <List className="w-4 h-4" /> },
@@ -1289,7 +1239,6 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
 
       {/* Tab content */}
       <div className="p-5">
-        {activeTab === 'setup' && <SetupTab onLog={appendLog} />}
         {activeTab === 'train' && (
           <TrainTab
             onLog={appendLog}

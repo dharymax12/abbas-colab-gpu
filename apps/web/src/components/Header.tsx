@@ -1,6 +1,6 @@
 import React from 'react';
 import { UserProfile } from '@abbas-colab-gpu/shared';
-import { Cpu, LogOut, CheckCircle2, AlertCircle } from 'lucide-react';
+import { LogOut, CheckCircle2, AlertCircle } from 'lucide-react';
 
 interface HeaderProps {
   user?: UserProfile;
@@ -21,12 +21,14 @@ export const Header: React.FC<HeaderProps> = ({
 }) => {
   return (
     <header className="glass-header sticky top-0 z-50 px-4 md:px-6 py-3.5">
-      <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+      <div className="header-inner max-w-7xl mx-auto flex items-center justify-between gap-3">
         {/* Brand */}
-        <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shadow-lg shrink-0">
-            <Cpu className="w-6 h-6" />
-          </div>
+        <div className="header-brand flex items-center gap-3 min-w-0">
+          <img
+            src="/logo.png"
+            alt="Abbas Colab GPU"
+            className="w-12 h-12 md:w-14 md:h-14 rounded-xl object-contain shrink-0 drop-shadow-[0_4px_12px_rgba(34,211,238,0.18)]"
+          />
           <div>
             <h1 className="text-lg md:text-xl font-bold text-white flex items-center gap-2 flex-wrap">
               Abbas Colab GPU
@@ -39,23 +41,23 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* Auth / Account */}
-        <div className="flex items-center gap-4">
+        <div className="header-auth flex items-center gap-4 shrink-0">
           {authenticated && user ? (
-            <div className="flex items-center gap-3 bg-slate-800/80 border border-slate-700/60 rounded-xl px-3 py-1.5">
+            <div className="header-account flex items-center gap-3 bg-slate-800/80 border border-slate-700/60 rounded-xl px-3 py-1.5">
               {user.picture ? (
                 <img
                   src={user.picture}
                   alt={user.name || user.email}
-                  className="w-8 h-8 rounded-full border border-slate-600"
+                  className="header-avatar w-8 h-8 rounded-full border border-slate-600 object-cover"
                 />
               ) : (
-                <div className="w-8 h-8 rounded-full bg-slate-700 flex items-center justify-center text-xs font-semibold">
+                <div className="header-avatar w-8 h-8 rounded-full bg-slate-700 flex items-center justify-center text-xs font-semibold">
                   {user.email.substring(0, 2).toUpperCase()}
                 </div>
               )}
-              <div className="text-right">
+              <div className="header-account-details hidden sm:flex flex-col items-end text-right">
                 <div className="text-sm font-medium text-slate-200">{user.name || user.email}</div>
-                <div className="flex items-center gap-1 text-[11px]">
+                <div className="flex items-center gap-1 text-[11px] hidden sm:flex">
                   {hasColabScope ? (
                     <span className="text-emerald-400 flex items-center gap-0.5">
                       <CheckCircle2 className="w-3 h-3" /> تم منح صلاحية Colab

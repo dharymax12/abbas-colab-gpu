@@ -14,6 +14,7 @@ import {
   createRuntime,
   pollOperationOrRuntime,
   deleteRuntime,
+  setupVoiceEnvironment,
 } from './api';
 import { Header } from './components/Header';
 import { StatusCards } from './components/StatusCards';
@@ -40,6 +41,7 @@ export const App: React.FC = () => {
   const [isCreating, setIsCreating] = useState(false);
   const [creationProgress, setCreationProgress] = useState<string | undefined>();
   const [isDeleting, setIsDeleting] = useState(false);
+  const [isInstallingLibraries, setIsInstallingLibraries] = useState(false);
 
   const appendLog = (msg: string) => {
     const timestamp = new Date().toLocaleTimeString('ar-EG');
@@ -73,7 +75,7 @@ export const App: React.FC = () => {
     // Check url search params for OAuth redirect feedback
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('auth_success')) {
-      appendLog('تمت المصادقة بنجاح مع Google OAuth 2.0 (PKCE)!');
+      appendLog('⚠️ انتهت صلاحية بيئة Colab T4 من طرف Google. يرجى تخصيص بيئة جديدة.');
       window.history.replaceState({}, document.title, window.location.pathname);
     } else if (urlParams.get('auth_error')) {
       const errReason = urlParams.get('error_description') || urlParams.get('auth_error');
@@ -234,6 +236,24 @@ export const App: React.FC = () => {
     }
   };
 
+  // Handle installing voice libraries from GPU controls
+  const handleInstallLibraries = async () => {
+    if (!activeRuntime?.name) return;
+    try {
+      setIsInstallingLibraries(true);
+      setError(null);
+      appendLog('? ???? ????? ?????? RVC ?Seed-VC ??? ???? T4 GPU...');
+      const result = await setupVoiceEnvironment(activeRuntime.name);
+      if (!result.success) throw new Error(result.stderr || result.message || '??? ????? ?????? RVC');
+      appendLog('? ?? ????? ?????? RVC ?Seed-VC ????? ??? T4 GPU.');
+    } catch (e: any) {
+      setError(e.message);
+      appendLog(`? ??? ????? ?????? RVC: ${e.message}`);
+    } finally {
+      setIsInstallingLibraries(false);
+    }
+  };
+
   // Handle Delete Runtime
   const handleDeleteRuntime = async () => {
     if (!activeRuntime?.name) return;
@@ -279,6 +299,7 @@ export const App: React.FC = () => {
         {/* GPU Controls */}
         <GpuControl
           authenticated={authStatus.authenticated}
+          hasColabScope={authStatus.hasColabScope}
           t4Eligible={specsData?.t4Eligible ?? false}
           isCheckingSpecs={isCheckingSpecs}
           isCreating={isCreating}
@@ -287,22 +308,26 @@ export const App: React.FC = () => {
           onCheckSpecs={handleCheckSpecs}
           onCreateRuntime={handleCreateRuntime}
           onDeleteRuntime={handleDeleteRuntime}
+          onOpenSetup={() => window.dispatchEvent(new CustomEvent("abbas-open-setup-wizard"))}
+          onInstallLibraries={handleInstallLibraries}
+          isInstallingLibraries={isInstallingLibraries}
           creationProgress={creationProgress}
         />
 
-        {/* Live Terminal & Execution Console */}
-        <ExecutionConsole logs={logs} gpuResult={gpuResult} error={error} />
+        {/* Voice Studio & Live Execution Workspace */}
+        <section className="bottom-workspace-grid">
+          <VoiceStudio
+            authenticated={authStatus.authenticated}
+            hasRuntime={Boolean(activeRuntime)}
+            runtimeName={activeRuntime?.name}
+            onRuntimeLost={() => {
+              setActiveRuntime(null);
+              appendLog('⚠️ انتهت صلاحية بيئة Colab T4 من طرف Google. يرجى تخصيص بيئة جديدة.');
+            }}
+          />
 
-        {/* Voice Studio — RVC on T4 */}
-        <VoiceStudio
-          authenticated={authStatus.authenticated}
-          hasRuntime={Boolean(activeRuntime)}
-          runtimeName={activeRuntime?.name}
-          onRuntimeLost={() => {
-            setActiveRuntime(null);
-            appendLog('⚠️ انتهت صلاحية بيئة Colab T4 من طرف Google. يرجى تخصيص بيئة جديدة.');
-          }}
-        />
+          <ExecutionConsole logs={logs} gpuResult={gpuResult} error={error} />
+        </section>
 
         {/* Official Specs Table */}
         <SpecsViewer specsData={specsData} />

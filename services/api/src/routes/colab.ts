@@ -229,7 +229,18 @@ colabRouter.delete('/runtime/:id(*)', ensureSession, requireAuth, async (req: Re
     const sessionId = (req as any).sessionId;
     const session = getSession(sessionId);
 
-    const result = await client.deleteRuntime(runtimeName);
+    let result: any = null;
+    let alreadyDeleted = false;
+    try {
+      result = await client.deleteRuntime(runtimeName);
+    } catch (delErr: any) {
+      // If Colab already reclaimed/terminated this runtime (404 NOT_FOUND), treat as ended cleanly
+      if (delErr.statusCode === 404 || String(delErr.message || '').includes('NOT_FOUND')) {
+        alreadyDeleted = true;
+      } else {
+        throw delErr;
+      }
+    }
 
     if (session && session.lastActiveRuntimeName === runtimeName) {
       session.lastActiveRuntimeName = undefined;
@@ -238,7 +249,8 @@ colabRouter.delete('/runtime/:id(*)', ensureSession, requireAuth, async (req: Re
 
     res.json({
       success: true,
-      message: 'Runtime deleted successfully',
+      alreadyDeleted,
+      message: alreadyDeleted ? 'تم إنهاء بيئة العمل (كانت منتهية مسبقاً من Google Colab)' : 'تم إنهاء بيئة العمل بنجاح',
       result,
     });
   } catch (err: any) {
