@@ -101,16 +101,49 @@ def ensure_pkg(import_name, pip_name=None):
             errors.append(f"{pkg}: {e}")
             return False
 
-ensure_pkg("TTS")  # Coqui TTS (XTTS-v2)
+# XTTS stack: official "TTS" releases cap Requires-Python <3.12, which recent
+# Colab runtimes (3.12+) violate. Try the maintained coqui-tts fork first,
+# then force-install with --ignore-requires-python. Verify by real import.
+def try_import_tts():
+    try:
+        from TTS.api import TTS  # noqa: F401
+        return True, ""
+    except Exception as e:
+        return False, f"{type(e).__name__}: {e}"
+
+tts_ok, _pre_err = try_import_tts()
+if tts_ok:
+    print("TTS already present and importable", flush=True)
+else:
+    tts_strategies = [
+        ["coqui-tts"],
+        ["--ignore-requires-python", "coqui-tts"],
+        ["--ignore-requires-python", "TTS==0.24.3"],
+    ]
+    for args in tts_strategies:
+        label = " ".join(args)
+        print(f"Installing {label}...", flush=True)
+        try:
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "-q"] + args,
+                               capture_output=True, text=True)
+        except Exception as e:
+            errors.append(f"{label}: {e}")
+            continue
+        if r.returncode != 0:
+            errors.append(f"{label}: pip failed: {((r.stderr or '') + (r.stdout or ''))[-700:]}")
+            continue
+        ok, err = try_import_tts()
+        if ok:
+            tts_ok = True
+            print(f"TTS ready via: {label}", flush=True)
+            break
+        errors.append(f"{label}: import failed: {err}")
+
 ensure_pkg("whisper", "openai-whisper")
 
-imports = {}
-try:
-    from TTS.api import TTS  # noqa: F401
-    imports["TTS"] = True
-except Exception as e:
-    imports["TTS"] = False
-    errors.append(f"import TTS.api: {type(e).__name__}: {e}")
+imports = {"TTS": tts_ok}
+if not tts_ok:
+    errors.append("import TTS.api: ModuleNotFoundError/failed after all install strategies")
 try:
     import whisper  # noqa: F401
     imports["whisper"] = True
