@@ -255,6 +255,9 @@ const TrainTab: React.FC<{
           mimeType: file.type || 'audio/wav',
           jobId,
         });
+        if (!upRes.success) {
+          throw new Error(upRes.message || 'فشل رفع الملف إلى Colab');
+        }
         onLog(`✅ تم رفع ${file.name} إلى Colab`);
         if (upRes.driveSaved) {
           onLog(`✅ تم حفظ "${file.name}" في Google Drive داخل abbas-colab-gpu/${cleanModelName}`);

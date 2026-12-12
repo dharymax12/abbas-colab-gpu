@@ -9,7 +9,6 @@ import {
   INSTALL_RVC_DEPS,
   INSTALL_ARABIC_ENGINE,
   LIST_MODELS_SCRIPT,
-  buildUploadScript,
   buildPreprocessScript,
   buildTrainScript,
   buildInferScript,
@@ -285,6 +284,62 @@ else:
 }
 
 /**
+ * Writes a base64 payload into Colab in 1MB chunks. Sending tens of MB as a
+ * single Python-code string over the kernel WebSocket stalls the Colab proxy
+ * (observed with a 36.8MB WAV -> ~49MB of code); small append cells are
+ * reliable, resumable per-chunk, and give live progress.
+ */
+async function writeFileToColabChunks(
+  executor: JupyterExecutor,
+  kernelId: string,
+  destPath: string,
+  base64Data: string,
+  opts: { jobIdStr?: string; clearDir?: boolean } = {}
+): Promise<{ ok: boolean; bytes: number; error?: string }> {
+  const dir = destPath.slice(0, destPath.lastIndexOf('/'));
+  if (opts.clearDir) {
+    const clearScript = `
+import os, glob, json
+os.makedirs(${JSON.stringify(dir)}, exist_ok=True)
+for p in glob.glob(${JSON.stringify(dir + '/*')}):
+    try:
+        if os.path.isfile(p):
+            os.unlink(p)
+    except Exception:
+        pass
+print(json.dumps({"cleared": True}))
+`;
+    const clearRes = await executor.executeCode(kernelId, clearScript, makeJobLogger(opts.jobIdStr), 60000);
+    if (clearRes.status !== 'ok') {
+      return { ok: false, bytes: 0, error: (clearRes.stderr || '').slice(-400) || 'فشل تجهيز مجلد الرفع في Colab' };
+    }
+  }
+  const CHUNK = 1024 * 1024;
+  const totalChunks = Math.max(1, Math.ceil(base64Data.length / CHUNK));
+  for (let idx = 0, offset = 0; offset < base64Data.length || idx === 0; idx++, offset += CHUNK) {
+    const slice = base64Data.slice(offset, offset + CHUNK);
+    const mode = idx === 0 ? 'wb' : 'ab';
+    const script = `
+import base64, os, json
+os.makedirs(${JSON.stringify(dir)}, exist_ok=True)
+with open(${JSON.stringify(destPath)}, '${mode}') as f:
+    f.write(base64.b64decode(${JSON.stringify(slice)}))
+print(json.dumps({"chunk": ${idx + 1}, "of": ${totalChunks}}))
+`;
+    const res = await executor.executeCode(kernelId, script, makeJobLogger(opts.jobIdStr), 60000);
+    if (res.status !== 'ok') {
+      return { ok: false, bytes: 0, error: (res.stderr || '').slice(-400) || 'فشل كتابة الملف في Colab' };
+    }
+    if (idx % 10 === 0 || idx === totalChunks - 1) {
+      jobLogAppend(opts.jobIdStr, 'status', `رفع الملف إلى Colab: دفعة ${idx + 1}/${totalChunks} (${Math.round(((idx + 1) / totalChunks) * 100)}%)`);
+    }
+  }
+  const padding = base64Data.endsWith('==') ? 2 : base64Data.endsWith('=') ? 1 : 0;
+  const bytes = Math.max(0, Math.floor((base64Data.length * 3) / 4) - padding);
+  return { ok: true, bytes };
+}
+
+/**
  * Ensures `/content/rvc_models/<modelName>/<modelName>.pth` exists in the active Colab runtime.
  * If missing locally in Colab, downloads it automatically from Google Drive `trained_models`.
  */
@@ -396,16 +451,22 @@ voiceRouter.post('/upload', ensureSession, async (req: Request, res: Response) =
     }
 
     const { executor, kernelId } = await getJupyterExecutor(req);
-    const script = buildUploadScript(filename, base64, purpose as 'train' | 'infer');
-    const result = await executor.executeCode(kernelId, script, makeJobLogger(jobIdStr), 300000);
-    const parsed = extractJson(result.stdout);
+    const safeName = String(filename).split(/[/\\]/).pop() || 'audio.wav';
+    const destDir = purpose === 'train' ? '/content/rvc_dataset' : '/content/rvc_input';
+    const destPath = `${destDir}/${safeName}`;
+    const writeRes = await writeFileToColabChunks(executor, kernelId, destPath, base64, {
+      jobIdStr,
+      clearDir: purpose === 'train',
+    });
+    const parsed = writeRes.ok
+      ? { saved: destPath, size_kb: Math.round((writeRes.bytes / 1024) * 10) / 10 }
+      : null;
 
     let driveSaved = false;
     let driveError: string | undefined;
-    if (saveToDrive && modelName && result.status === 'ok') {
+    if (saveToDrive && modelName && writeRes.ok) {
       try {
         const sessionId = (req as any).sessionId;
-        const safeName = String(filename).split(/[/\\]/).pop() || 'audio.wav';
         jobLogAppend(jobIdStr, 'status', 'تمت كتابة الملف في Colab — حفظ نسخة Drive من داخل Colab…');
         const up = await uploadTrainingFileFromColabToDrive(executor, kernelId, sessionId, {
           localPath: `/content/rvc_dataset/${safeName}`,
@@ -427,8 +488,8 @@ voiceRouter.post('/upload', ensureSession, async (req: Request, res: Response) =
     }
 
     res.json({
-      success: result.status === 'ok',
-      message: `تم رفع ${filename} بنجاح`,
+      success: writeRes.ok,
+      message: writeRes.ok ? `تم رفع ${filename} بنجاح` : (writeRes.error || 'فشل رفع الملف إلى Colab'),
       details: parsed,
       driveSaved,
       driveError,
@@ -587,14 +648,19 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
       });
     }
 
-    // 1. Upload the input audio
+    // 1. Upload the input audio (chunked — avoids giant single-cell payloads)
     const safeInputName = String(inputFilename).split(/[/\\]/).pop() || 'input.wav';
-    const uploadScript = buildUploadScript(safeInputName, inputBase64, 'infer');
-    const upResult = await executor.executeCode(kernelId, uploadScript, undefined, 300000);
-    if (upResult.status !== 'ok') {
+    const writeRes = await writeFileToColabChunks(
+      executor,
+      kernelId,
+      `/content/rvc_input/${safeInputName}`,
+      inputBase64,
+      { jobIdStr }
+    );
+    if (!writeRes.ok) {
       return res.status(500).json({
         error: 'INFER_UPLOAD_FAILED',
-        message: upResult.stderr || 'فشل رفع ملف الصوت إلى بيئة Colab',
+        message: writeRes.error || 'فشل رفع ملف الصوت إلى بيئة Colab',
       });
     }
 
