@@ -73,37 +73,84 @@ print(json.dumps({
 }, indent=2), flush=True)
 `;
 
-/** Install Arabic clarity engine: XTTS-v2 (multilingual TTS incl. Arabic) + Whisper ASR */
+/** Install Arabic clarity engine: XTTS-v2 (multilingual TTS incl. Arabic) + Whisper ASR.
+ *  Never aborts on the first failure: collects per-package errors and always
+ *  prints a final JSON status so the frontend can show the real cause. */
 export const INSTALL_ARABIC_ENGINE = `
-import subprocess, sys, json, shutil
+import subprocess, sys, os, json, shutil
 
 print("⏳ Installing Arabic engine (XTTS-v2 + Whisper) on T4 GPU...", flush=True)
+errors = []
 
 def ensure_pkg(import_name, pip_name=None):
     try:
         __import__(import_name)
+        print(f"{import_name} already present", flush=True)
         return True
-    except ImportError:
+    except Exception:
         pkg = pip_name or import_name
         print(f"Installing {pkg}...", flush=True)
-        subprocess.run([sys.executable, "-m", "pip", "install", "-q", pkg], check=True)
-        return True
+        try:
+            r = subprocess.run([sys.executable, "-m", "pip", "install", "-q", pkg],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                errors.append(f"{pkg} pip: {((r.stderr or '') + (r.stdout or ''))[-800:]}")
+                return False
+            return True
+        except Exception as e:
+            errors.append(f"{pkg}: {e}")
+            return False
 
 ensure_pkg("TTS")  # Coqui TTS (XTTS-v2)
 ensure_pkg("whisper", "openai-whisper")
 
-import torch
-from TTS.api import TTS  # noqa: F401
-import whisper  # noqa: F401
+imports = {}
+try:
+    from TTS.api import TTS  # noqa: F401
+    imports["TTS"] = True
+except Exception as e:
+    imports["TTS"] = False
+    errors.append(f"import TTS.api: {type(e).__name__}: {e}")
+try:
+    import whisper  # noqa: F401
+    imports["whisper"] = True
+except Exception as e:
+    imports["whisper"] = False
+    errors.append(f"import whisper: {type(e).__name__}: {e}")
 
+try:
+    import torch
+    cuda_ok = torch.cuda.is_available()
+    gpu_name = torch.cuda.get_device_name(0) if cuda_ok else "No GPU"
+except Exception as e:
+    cuda_ok = False
+    gpu_name = f"torch import failed: {e}"
+
+ready = all(imports.values()) if imports else False
 print(json.dumps({
-    "status": "arabic_ready",
+    "status": "arabic_ready" if ready else "arabic_failed",
     "engine": "xtts-v2+whisper",
-    "cuda_available": torch.cuda.is_available(),
-    "gpu_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "No GPU",
+    "imports": imports,
+    "errors": errors[-5:],
+    "cuda_available": cuda_ok,
+    "gpu_name": gpu_name,
     "ffmpeg_available": shutil.which("ffmpeg") is not None
 }, indent=2), flush=True)
 `;
+
+/** Fast preflight: is the XTTS stack importable? (avoids wasting minutes per attempt) */
+export function buildXttsPreflightScript(): string {
+  return `
+import json
+result = {"tts_ready": False, "error": ""}
+try:
+    from TTS.api import TTS  # noqa: F401
+    result["tts_ready"] = True
+except Exception as e:
+    result["error"] = f"{type(e).__name__}: {e}"
+print(json.dumps(result, ensure_ascii=False), flush=True)
+`;
+}
 
 /** Upload audio bytes (base64) to Colab and return the saved path */
 export function buildUploadScript(filename: string, base64Data: string, purpose: 'train' | 'infer'): string {
@@ -594,6 +641,7 @@ else:
         if proc0.returncode != 0 or not os.path.exists(raw_in_wav):
             print(json.dumps({"error": f"ffmpeg decode failed: {proc0.stderr[-300:]}"}), flush=True)
             return
+        print(json.dumps({"progress": "Seed-VC: تم فك الصوت — تحميل النماذج وتوليد الصوت (أول مرة قد يستغرق عدة دقائق لتنزيل أوزان النموذج)"}, ensure_ascii=False), flush=True)
 
         # Primary Engine: Seed-VC Neural Voice Cloning on T4 GPU
         if checkpoint.get('engine') == 'seed-vc' and checkpoint.get('ref_audio_b64') and os.path.exists('/content/seed-vc/inference.py'):
@@ -657,13 +705,16 @@ else:
                 '--semi-tone-shift', str(pitch_shift),
                 '--fp16', 'True' if device == 'cuda' else 'False',
             ]
-            proc_vc = subprocess.run(cmd, cwd='/content/seed-vc', stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            # Inherit stdout so Seed-VC progress streams live to the job logs;
+            # only stderr is captured (for the error tail on failure).
+            proc_vc = subprocess.run(cmd, cwd='/content/seed-vc', stderr=subprocess.PIPE, text=True)
             wav_outs = sorted(glob.glob(os.path.join(seed_out_dir, '*.wav')), key=os.path.getmtime, reverse=True)
             if proc_vc.returncode != 0 or not wav_outs:
                 print(json.dumps({
-                    "error": f"Seed-VC inference failed: {(proc_vc.stderr or proc_vc.stdout)[-500:]}"
+                    "error": f"Seed-VC inference failed: {(proc_vc.stderr or '')[-500:]}"
                 }), flush=True)
                 return
+            print(json.dumps({"progress": "Seed-VC: اكتمل توليد الصوت المحوّل"}, ensure_ascii=False), flush=True)
 
             shutil.copy2(wav_outs[0], out_path)
             out_np, out_sr = sf.read(out_path, dtype='float32')
@@ -918,7 +969,9 @@ else:
 
             pieces = []
             sample_rate = 24000
+            print(json.dumps({"progress": f"XTTS: توليد {len(chunks)} مقطع بصوت النموذج (قد يستغرق أول تشغيل دقائق لتنزيل النموذج)"}, ensure_ascii=False), flush=True)
             for idx, chunk in enumerate(chunks):
+                print(json.dumps({"progress": f"XTTS: المقطع {idx + 1}/{len(chunks)}..."}, ensure_ascii=False), flush=True)
                 part_path = f'/content/arabic_tmp/part_{idx}.wav'
                 tts.tts_to_file(text=chunk, speaker_wav=ref_path, language=lang, file_path=part_path)
                 y, sr = sf.read(part_path, dtype='float32')

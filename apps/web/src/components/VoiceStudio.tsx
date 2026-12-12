@@ -9,13 +9,14 @@ import {
 // ─── API helpers ───────────────────────────────────────────────
 const API_BASE = (import.meta as any).env?.VITE_API_BASE || '/api';
 
-async function apiPost(path: string, body: any, runtimeName?: string, onRuntimeLost?: () => void) {
+async function apiPost(path: string, body: any, runtimeName?: string, onRuntimeLost?: () => void, signal?: AbortSignal) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (runtimeName) headers['X-Colab-Runtime-Name'] = runtimeName;
   const res = await fetch(`${API_BASE}${path}`, {
     method: 'POST', credentials: 'include',
     headers,
     body: JSON.stringify(body),
+    signal,
   });
   const data = await res.json();
   if (!res.ok) {
@@ -542,6 +543,10 @@ const InferTab: React.FC<{
   // 'seedvc' = legacy voice conversion (preserves source performance)
   const [engine, setEngine] = useState<'xtts' | 'seedvc'>('xtts');
   const [installingArabic, setInstallingArabic] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
+  const pollTimerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
 
   const handleInstallArabicEngine = async () => {
     setInstallingArabic(true);
@@ -549,7 +554,16 @@ const InferTab: React.FC<{
     onLog('📥 جاري تثبيت المحرك العربي (XTTS + Whisper) على T4… أول تثبيت قد يستغرق عدة دقائق (تنزيل النماذج)');
     try {
       const res = await apiPost('/voice/setup-arabic', {});
-      onLog(res.success ? '✅ المحرك العربي جاهز للاستخدام' : `⚠️ ${res.message || 'اكتمل التثبيت جزئياً — جرّب التحويل وسيُستخدم Seed-VC احتياطياً عند الحاجة'}`);
+      if (res.success) {
+        onLog('✅ المحرك العربي جاهز للاستخدام');
+      } else {
+        const tail = [
+          res.errorTail,
+          res.stderr,
+          ...(Array.isArray(res.details?.errors) ? res.details.errors : []),
+        ].filter(Boolean).join('\n').trim().slice(-900);
+        onLog(`⚠️ فشل تثبيت المحرك العربي — سيستمر Seed-VC كاحتياطي${tail ? `\nسبب الفشل: ${tail}` : ''}`);
+      }
     } catch (e: any) {
       setError(e.message);
       onLog(`❌ فشل تثبيت المحرك العربي: ${e.message}`);
@@ -567,6 +581,9 @@ const InferTab: React.FC<{
     return () => {
       if (recordTimerRef.current) clearInterval(recordTimerRef.current);
       if (micPreviewUrl) URL.revokeObjectURL(micPreviewUrl);
+      if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
+      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+      abortRef.current?.abort();
     };
   }, [micPreviewUrl]);
 
@@ -624,6 +641,38 @@ const InferTab: React.FC<{
     if (!selectedModel) return setError('اختر نموذجاً مدرّباً أولاً');
     setError(null); setLoading(true); setAudioB64(null);
 
+    // Live progress: poll Colab job logs while the (minutes-long) conversion runs,
+    // with an elapsed timer and a cancel button so the UI never looks frozen.
+    const jobId = `conv-${Date.now()}`;
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    const startedAt = Date.now();
+    setElapsedSec(0);
+    if (elapsedTimerRef.current) clearInterval(elapsedTimerRef.current);
+    elapsedTimerRef.current = setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    let since = 0;
+    if (pollTimerRef.current) clearInterval(pollTimerRef.current);
+    pollTimerRef.current = setInterval(async () => {
+      try {
+        const st = await apiGet(`/voice/job-logs?jobId=${jobId}&since=${since}`);
+        for (const e of st.entries || []) {
+          since = e.seq;
+          const txt = String(e.text || '').trim();
+          if (!txt) continue;
+          if (txt.startsWith('{')) {
+            try {
+              const j = JSON.parse(txt);
+              if (j.progress) onLog(`⚙️ ${j.progress}`);
+            } catch {}
+          } else if (e.type === 'stdout' || e.type === 'stderr' || e.type === 'error') {
+            onLog(`⚙️ ${txt.slice(0, 300)}`);
+          }
+        }
+      } catch {}
+    }, 3000);
+
     try {
       if (inputMode === 'tts') {
         if (!ttsText.trim()) {
@@ -639,7 +688,8 @@ const InferTab: React.FC<{
           lang,
           pitch,
           engine,
-        });
+          jobId,
+        }, undefined, undefined, ctrl.signal);
         setAudioB64(res.audioBase64);
         if (res.fallback) onLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر التثبيت أعلاه.`);
         onLog(`✅ تم إنشاء الصوت من النص وتحويله (${res.engineUsed === 'xtts' ? 'المحرك العربي XTTS — نطق عربي أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
@@ -652,17 +702,27 @@ const InferTab: React.FC<{
         const b64 = await fileToBase64(file);
         const res = await apiPost('/voice/infer', {
           modelName: selectedModel, inputBase64: b64,
-          inputFilename: file.name, pitch, engine,
-        });
+          inputFilename: file.name, pitch, engine, jobId,
+        }, undefined, undefined, ctrl.signal);
         setAudioB64(res.audioBase64);
         if (res.transcript) onLog(`📝 النص المفرّغ (${res.detectedLanguage || ''}): ${res.transcript}`);
         if (res.fallback) onLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر التثبيت أعلاه.`);
         onLog(`✅ تم تحويل الصوت (${res.engineUsed === 'xtts-whisper' ? 'المحرك العربي — تفريغ ثم نطق أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
       }
     } catch (e: any) {
-      setError(e.message);
-      onLog(`❌ ${e.message}`);
-    } finally { setLoading(false); }
+      if (e?.name === 'AbortError') {
+        setError('أُلغي انتظار التحويل — قد يستمر التنفيذ في بيئة Colab حتى نهايته في الخلفية، وستحتاج إعادة المحاولة لاحقاً');
+        onLog('🛑 أُلغي انتظار التحويل من قبلك (قد يكمل العمل في Colab دون عرض نتيجته هنا)');
+      } else {
+        setError(e.message);
+        onLog(`❌ ${e.message}`);
+      }
+    } finally {
+      setLoading(false);
+      abortRef.current = null;
+      if (elapsedTimerRef.current) { clearInterval(elapsedTimerRef.current); elapsedTimerRef.current = undefined; }
+      if (pollTimerRef.current) { clearInterval(pollTimerRef.current); pollTimerRef.current = undefined; }
+    }
   };
 
   const downloadAudio = () => {
@@ -924,12 +984,23 @@ const InferTab: React.FC<{
 
       {error && <div className="text-rose-400 text-sm bg-rose-500/10 border border-rose-500/20 p-3 rounded-xl">{error}</div>}
 
-      <button onClick={handleInfer} disabled={loading}
-        className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-medium px-5 py-2.5 rounded-xl text-sm transition-all cursor-pointer disabled:cursor-not-allowed"
-      >
-        {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
-        {loading ? 'جاري تحويل الصوت…' : 'تحويل الصوت بالنموذج'}
-      </button>
+      <div className="flex items-center gap-2 flex-wrap">
+        <button onClick={handleInfer} disabled={loading}
+          className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-medium px-5 py-2.5 rounded-xl text-sm transition-all cursor-pointer disabled:cursor-not-allowed"
+        >
+          {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
+          {loading ? `جاري تحويل الصوت… (${elapsedSec} ث) — تابع السجل أدناه` : 'تحويل الصوت بالنموذج'}
+        </button>
+        {loading && (
+          <button
+            type="button"
+            onClick={() => abortRef.current?.abort()}
+            className="flex items-center gap-2 bg-rose-600/20 hover:bg-rose-600/30 text-rose-300 border border-rose-500/40 font-medium px-4 py-2.5 rounded-xl text-sm transition-all cursor-pointer"
+          >
+            إلغاء الانتظار
+          </button>
+        )}
+      </div>
     </div>
   );
 };

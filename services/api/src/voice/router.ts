@@ -16,6 +16,7 @@ import {
   buildTtsScript,
   buildWhisperScript,
   buildXttsScript,
+  buildXttsPreflightScript,
 } from './python-scripts';
 
 export const voiceRouter = Router();
@@ -94,6 +95,49 @@ const XTTS_SUPPORTED_LANGS = new Set([
 function toXttsLang(code: unknown): string {
   const c = String(code || 'ar').toLowerCase().split('-')[0].trim();
   return XTTS_SUPPORTED_LANGS.has(c) ? c : 'ar';
+}
+
+// ── Live job logs: conversion cells run for minutes; the frontend polls
+// GET /voice/job-logs?jobId=&since= to show real progress instead of a
+// frozen spinner. Buffer is in-memory and pruned after 15 minutes.
+interface JobLogEntry { seq: number; type: string; text: string; ts: string }
+const jobLogs = new Map<string, { entries: JobLogEntry[]; createdAt: number }>();
+
+function pruneJobLogs() {
+  const cutoff = Date.now() - 15 * 60 * 1000;
+  for (const [k, v] of jobLogs) {
+    if (v.createdAt < cutoff) jobLogs.delete(k);
+  }
+}
+
+function jobLogAppend(jobId: string | undefined, type: string, text: string) {
+  if (!jobId) return;
+  let job = jobLogs.get(jobId);
+  if (!job) {
+    job = { entries: [], createdAt: Date.now() };
+    jobLogs.set(jobId, job);
+  }
+  const clean = String(text || '').trim();
+  if (!clean) return;
+  if (job.entries.length > 400) job.entries.splice(0, 100);
+  const lastSeq = job.entries.length ? job.entries[job.entries.length - 1].seq : 0;
+  job.entries.push({ seq: lastSeq + 1, type, text: clean.slice(0, 600), ts: new Date().toISOString() });
+}
+
+function makeJobLogger(jobId: string | undefined) {
+  return (log: any) => {
+    if (!jobId) return;
+    if (log?.type === 'stdout' || log?.type === 'stderr' || log?.type === 'error') {
+      jobLogAppend(jobId, log.type, log.text);
+    }
+  };
+}
+
+function registerJob(jobId: string | undefined, label: string) {
+  if (!jobId) return;
+  pruneJobLogs();
+  jobLogs.set(jobId, { entries: [], createdAt: Date.now() });
+  jobLogAppend(jobId, 'status', label);
 }
 
 /**
@@ -238,12 +282,17 @@ voiceRouter.post('/setup-arabic', ensureSession, async (req: Request, res: Respo
     const { executor, kernelId } = await getJupyterExecutor(req);
     const result = await executor.executeCode(kernelId, INSTALL_ARABIC_ENGINE, undefined, 900000);
     const parsed = extractJson(result.stdout);
+    const errorTail = [
+      ...(Array.isArray(parsed?.errors) ? parsed.errors : []),
+      result.stderr || '',
+    ].join('\n').slice(-1800);
     res.json({
       success: result.status === 'ok' && parsed?.status === 'arabic_ready',
       message: parsed?.status === 'arabic_ready'
         ? 'تم تثبيت المحرك العربي (XTTS + Whisper) بنجاح'
         : 'فشل تثبيت المحرك العربي — سيستمر Seed-VC كاحتياطي',
       details: parsed,
+      errorTail: errorTail || undefined,
       stdout: result.stdout,
       stderr: result.stderr,
       status: result.status,
@@ -407,13 +456,32 @@ voiceRouter.post('/train', ensureSession, async (req: Request, res: Response) =>
 });
 
 /**
+ * GET /api/voice/job-logs?jobId=...&since=<seq>
+ * Poll live Colab logs for a running conversion job (progress visibility).
+ */
+voiceRouter.get('/job-logs', ensureSession, (req: Request, res: Response) => {
+  const jobId = String(req.query.jobId || '');
+  const since = Number(req.query.since || 0);
+  pruneJobLogs();
+  const job = jobLogs.get(jobId);
+  if (!job) {
+    return res.json({ entries: [], lastSeq: since, pending: false });
+  }
+  const entries = job.entries.filter((e) => e.seq > since);
+  const lastSeq = job.entries.length ? job.entries[job.entries.length - 1].seq : since;
+  res.json({ entries, lastSeq, pending: true });
+});
+
+/**
  * POST /api/voice/infer
  * Run voice conversion using a trained model (auto-loads from Google Drive if needed)
  * Body: { modelName, inputBase64, inputFilename, pitch? }
  */
 voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) => {
   try {
-    const { modelName, inputBase64, inputFilename = 'input.wav', pitch = 0, engine = 'xtts' } = req.body;
+    const { modelName, inputBase64, inputFilename = 'input.wav', pitch = 0, engine = 'xtts', jobId } = req.body;
+    const jobIdStr: string | undefined = typeof jobId === 'string' && jobId ? jobId : undefined;
+    registerJob(jobIdStr, 'بدء التحويل في بيئة Colab…');
     if (!modelName || !inputBase64) {
       return res.status(400).json({ error: 'MISSING_FIELDS', message: 'modelName و inputBase64 مطلوبان' });
     }
@@ -450,33 +518,41 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
     let fallbackReason: string | undefined;
     if (engine !== 'seedvc') {
       const whisperScript = buildWhisperScript(`/content/rvc_input/${safeInputName}`);
-      const whisperResult = await executor.executeCode(kernelId, whisperScript, undefined, 900000);
+      jobLogAppend(jobIdStr, 'status', 'Whisper: تفريغ الكلام...');
+      const whisperResult = await executor.executeCode(kernelId, whisperScript, makeJobLogger(jobIdStr), 900000);
       const whisperParsed = extractJson(whisperResult.stdout);
       if (whisperParsed?.text && !whisperParsed.error && whisperResult.status === 'ok') {
         transcript = String(whisperParsed.text);
         detectedLanguage = whisperParsed.language;
-        const xttsScript = buildXttsScript(
-          cleanModelName,
-          transcript,
-          toXttsLang(detectedLanguage),
-          '/content/rvc_output/converted.wav'
-        );
-        const xttsResult = await executor.executeCode(kernelId, xttsScript, undefined, 900000);
-        const xttsParsed = extractJson(xttsResult.stdout);
-        if (xttsParsed?.audio_base64 && !xttsParsed.error && xttsResult.status === 'ok') {
-          return res.json({
-            success: true,
-            modelName: cleanModelName,
-            audioBase64: xttsParsed.audio_base64,
-            sampleRate: xttsParsed.sample_rate,
-            fileSizeKb: xttsParsed.file_size_kb,
-            engineUsed: 'xtts-whisper',
-            fallback: false,
+        // Fast preflight: skip the whole XTTS stage if the stack is not installed.
+        const preflight = await executor.executeCode(kernelId, buildXttsPreflightScript(), makeJobLogger(jobIdStr), 60000);
+        const preParsed = extractJson(preflight.stdout);
+        if (!preParsed?.tts_ready || preflight.status !== 'ok') {
+          fallbackReason = `XTTS غير جاهز (${preParsed?.error || (preflight.stderr || '').slice(-300) || 'import failed'}) — ثبّت المحرك العربي من زر التثبيت`;
+        } else {
+          const xttsScript = buildXttsScript(
+            cleanModelName,
             transcript,
-            detectedLanguage,
-          });
+            toXttsLang(detectedLanguage),
+            '/content/rvc_output/converted.wav'
+          );
+          const xttsResult = await executor.executeCode(kernelId, xttsScript, makeJobLogger(jobIdStr), 900000);
+          const xttsParsed = extractJson(xttsResult.stdout);
+          if (xttsParsed?.audio_base64 && !xttsParsed.error && xttsResult.status === 'ok') {
+            return res.json({
+              success: true,
+              modelName: cleanModelName,
+              audioBase64: xttsParsed.audio_base64,
+              sampleRate: xttsParsed.sample_rate,
+              fileSizeKb: xttsParsed.file_size_kb,
+              engineUsed: 'xtts-whisper',
+              fallback: false,
+              transcript,
+              detectedLanguage,
+            });
+          }
+          fallbackReason = xttsParsed?.error || xttsResult.stderr || 'XTTS synthesis failed';
         }
-        fallbackReason = xttsParsed?.error || xttsResult.stderr || 'XTTS synthesis failed';
       } else {
         fallbackReason = whisperParsed?.error || whisperResult.stderr || 'Whisper transcription failed';
       }
@@ -489,7 +565,7 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
       pitch,
       '/content/rvc_output/converted.wav'
     );
-    const result = await executor.executeCode(kernelId, inferScript, undefined, 600000);
+    const result = await executor.executeCode(kernelId, inferScript, makeJobLogger(jobIdStr), 600000);
     const parsed = extractJson(result.stdout);
 
     if (!parsed || parsed.error || result.status !== 'ok') {
@@ -526,7 +602,9 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
  */
 voiceRouter.post('/tts-infer', ensureSession, async (req: Request, res: Response) => {
   try {
-    const { modelName, text, voice = 'ar-SA-HamedNeural', lang = 'ar', pitch = 0, engine = 'xtts' } = req.body;
+    const { modelName, text, voice = 'ar-SA-HamedNeural', lang = 'ar', pitch = 0, engine = 'xtts', jobId } = req.body;
+    const jobIdStr: string | undefined = typeof jobId === 'string' && jobId ? jobId : undefined;
+    registerJob(jobIdStr, 'بدء تحويل النص إلى صوت في بيئة Colab…');
     if (!modelName || !text || !String(text).trim()) {
       return res.status(400).json({ error: 'MISSING_FIELDS', message: 'modelName و text مطلوبان' });
     }
@@ -549,32 +627,39 @@ voiceRouter.post('/tts-infer', ensureSession, async (req: Request, res: Response
     //    in the trained model's voice — no edge-tts -> Seed-VC double conversion.
     let fallbackReason: string | undefined;
     if (engine !== 'seedvc') {
-      const xttsScript = buildXttsScript(
-        cleanModelName,
-        cleanText,
-        toXttsLang(lang),
-        '/content/rvc_output/converted.wav'
-      );
-      const xttsResult = await executor.executeCode(kernelId, xttsScript, undefined, 900000);
-      const xttsParsed = extractJson(xttsResult.stdout);
-      if (xttsParsed?.audio_base64 && !xttsParsed.error && xttsResult.status === 'ok') {
-        return res.json({
-          success: true,
-          modelName: cleanModelName,
-          audioBase64: xttsParsed.audio_base64,
-          sampleRate: xttsParsed.sample_rate,
-          fileSizeKb: xttsParsed.file_size_kb,
-          engineUsed: 'xtts',
-          fallback: false,
-        });
+      // Fast preflight: skip the whole XTTS stage if the stack is not installed.
+      const preflight = await executor.executeCode(kernelId, buildXttsPreflightScript(), makeJobLogger(jobIdStr), 60000);
+      const preParsed = extractJson(preflight.stdout);
+      if (!preParsed?.tts_ready || preflight.status !== 'ok') {
+        fallbackReason = `XTTS غير جاهز (${preParsed?.error || (preflight.stderr || '').slice(-300) || 'import failed'}) — ثبّت المحرك العربي من زر التثبيت`;
+      } else {
+        const xttsScript = buildXttsScript(
+          cleanModelName,
+          cleanText,
+          toXttsLang(lang),
+          '/content/rvc_output/converted.wav'
+        );
+        const xttsResult = await executor.executeCode(kernelId, xttsScript, makeJobLogger(jobIdStr), 900000);
+        const xttsParsed = extractJson(xttsResult.stdout);
+        if (xttsParsed?.audio_base64 && !xttsParsed.error && xttsResult.status === 'ok') {
+          return res.json({
+            success: true,
+            modelName: cleanModelName,
+            audioBase64: xttsParsed.audio_base64,
+            sampleRate: xttsParsed.sample_rate,
+            fileSizeKb: xttsParsed.file_size_kb,
+            engineUsed: 'xtts',
+            fallback: false,
+          });
+        }
+        fallbackReason = xttsParsed?.error || xttsResult.stderr || 'XTTS synthesis failed';
       }
-      fallbackReason = xttsParsed?.error || xttsResult.stderr || 'XTTS synthesis failed';
     }
 
     // 2. Legacy path: synthesize base speech from text, then Seed-VC conversion
     const ttsPath = '/content/rvc_input/tts_input.mp3';
     const ttsScript = buildTtsScript(cleanText, String(voice), String(lang), ttsPath);
-    const ttsResult = await executor.executeCode(kernelId, ttsScript, undefined, 180000);
+    const ttsResult = await executor.executeCode(kernelId, ttsScript, makeJobLogger(jobIdStr), 180000);
     const ttsParsed = extractJson(ttsResult.stdout);
 
     if (!ttsParsed || ttsParsed.error || ttsResult.status !== 'ok') {
@@ -593,7 +678,7 @@ voiceRouter.post('/tts-infer', ensureSession, async (req: Request, res: Response
       pitch,
       '/content/rvc_output/converted.wav'
     );
-    const inferResult = await executor.executeCode(kernelId, inferScript, undefined, 600000);
+    const inferResult = await executor.executeCode(kernelId, inferScript, makeJobLogger(jobIdStr), 600000);
     const inferParsed = extractJson(inferResult.stdout);
 
     if (!inferParsed || inferParsed.error || inferResult.status !== 'ok') {
