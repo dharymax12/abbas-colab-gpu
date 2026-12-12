@@ -350,9 +350,13 @@ const TrainTab: React.FC<{
         تطوير / استكمال التدريب على أوزان النموذج المحفوظ مسبقاً (إذا وُجد بنفس الاسم في Drive أو Colab)
       </label>
 
+      <p className="text-xs text-amber-400 bg-amber-500/10 border border-amber-500/20 rounded-xl px-3 py-2 leading-relaxed">
+        💡 لنطق عربي واضح: ارفع صوتاً واحداً نظيفاً لمدة <strong>3-5 دقائق</strong> (جملاً متنوعة تشمل كل الحروف). المقاطع القصيرة جداً (15 ثانية) تنتج مرجعاً صوتياً ضعيفاً ونطقاً مشوهاً.
+      </p>
+
       {sourceMode === 'local' ? (
         <div>
-          <label className="block text-xs text-slate-400 mb-1">ملف الصوت للتدريب (WAV / MP3 / M4A — 10 ثوانٍ حتى 10 دقائق)</label>
+          <label className="block text-xs text-slate-400 mb-1">ملف الصوت للتدريب (WAV / MP3 / M4A — يُفضّل 3-5 دقائق بصوت واحد واضح، بلا موسيقى أو صدى)</label>
           <div
             onClick={() => fileRef.current?.click()}
             className="border-2 border-dashed border-slate-700 hover:border-indigo-500 rounded-xl p-6 text-center cursor-pointer transition-colors"
@@ -368,7 +372,7 @@ const TrainTab: React.FC<{
         <div className="space-y-3 bg-slate-800/50 border border-indigo-500/30 rounded-xl p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <p className="text-sm font-medium text-white">اقرأ النص التالي بصوت واضح أثناء التسجيل (يفضل 15–30 ثانية)</p>
+              <p className="text-sm font-medium text-white">اقرأ بصوت واضح لمدة 1-3 دقائق أثناء التسجيل (كلما طال التسجيل كان المرجع الصوتي والنطق أفضل)</p>
               <p className="text-xs text-slate-400 mt-0.5">يمكنك تعديل النص أو تغييره قبل بدء التسجيل</p>
             </div>
             <button
@@ -534,6 +538,25 @@ const InferTab: React.FC<{
     'مرحباً بكم في تجربة محاكاة الصوت بالذكاء الاصطناعي على معالج T4، هذا نص تلقائي لاختبار وضوح ونبرة الصوت المحوّل.'
   );
   const [ttsVoice, setTtsVoice] = useState('ar-SA-HamedNeural');
+  // 'xtts' = Arabic-clarity engine (Whisper/XTTS, native Arabic pronunciation)
+  // 'seedvc' = legacy voice conversion (preserves source performance)
+  const [engine, setEngine] = useState<'xtts' | 'seedvc'>('xtts');
+  const [installingArabic, setInstallingArabic] = useState(false);
+
+  const handleInstallArabicEngine = async () => {
+    setInstallingArabic(true);
+    setError(null);
+    onLog('📥 جاري تثبيت المحرك العربي (XTTS + Whisper) على T4… أول تثبيت قد يستغرق عدة دقائق (تنزيل النماذج)');
+    try {
+      const res = await apiPost('/voice/setup-arabic', {});
+      onLog(res.success ? '✅ المحرك العربي جاهز للاستخدام' : `⚠️ ${res.message || 'اكتمل التثبيت جزئياً — جرّب التحويل وسيُستخدم Seed-VC احتياطياً عند الحاجة'}`);
+    } catch (e: any) {
+      setError(e.message);
+      onLog(`❌ فشل تثبيت المحرك العربي: ${e.message}`);
+    } finally {
+      setInstallingArabic(false);
+    }
+  };
 
   const [loading, setLoading] = useState(false);
   const [audioB64, setAudioB64] = useState<string | null>(null);
@@ -615,9 +638,11 @@ const InferTab: React.FC<{
           voice: ttsVoice,
           lang,
           pitch,
+          engine,
         });
         setAudioB64(res.audioBase64);
-        onLog(`✅ تم إنشاء الصوت من النص وتحويله! الحجم: ${res.fileSizeKb} KB`);
+        if (res.fallback) onLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر التثبيت أعلاه.`);
+        onLog(`✅ تم إنشاء الصوت من النص وتحويله (${res.engineUsed === 'xtts' ? 'المحرك العربي XTTS — نطق عربي أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
       } else {
         if (!file) {
           setLoading(false);
@@ -627,10 +652,12 @@ const InferTab: React.FC<{
         const b64 = await fileToBase64(file);
         const res = await apiPost('/voice/infer', {
           modelName: selectedModel, inputBase64: b64,
-          inputFilename: file.name, pitch,
+          inputFilename: file.name, pitch, engine,
         });
         setAudioB64(res.audioBase64);
-        onLog(`✅ تم تحويل الصوت! الحجم: ${res.fileSizeKb} KB`);
+        if (res.transcript) onLog(`📝 النص المفرّغ (${res.detectedLanguage || ''}): ${res.transcript}`);
+        if (res.fallback) onLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر التثبيت أعلاه.`);
+        onLog(`✅ تم تحويل الصوت (${res.engineUsed === 'xtts-whisper' ? 'المحرك العربي — تفريغ ثم نطق أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
       }
     } catch (e: any) {
       setError(e.message);
@@ -698,6 +725,53 @@ const InferTab: React.FC<{
             className="w-full accent-indigo-500"
           />
         </div>
+      </div>
+
+      {/* Conversion engine: Arabic-clarity (XTTS/Whisper) vs Seed-VC */}
+      <div>
+        <label className="block text-xs text-slate-400 mb-2">محرك التحويل</label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => { setEngine('xtts'); setError(null); }}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
+              engine === 'xtts'
+                ? 'bg-emerald-600/20 border-emerald-500 text-emerald-300'
+                : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
+            }`}
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            عربي واضح (XTTS) — نطق أصيل
+          </button>
+          <button
+            type="button"
+            onClick={() => { setEngine('seedvc'); setError(null); }}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
+              engine === 'seedvc'
+                ? 'bg-indigo-600/20 border-indigo-500 text-indigo-300'
+                : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Wand2 className="w-4 h-4" />
+            Seed-VC — يحافظ على أداء الصوت
+          </button>
+        </div>
+        <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed">
+          {engine === 'xtts'
+            ? 'المحرك العربي: يُفرَّغ الكلام (Whisper) ثم يُنطق من جديد بصوت النموذج (XTTS) — وضوح عربي كامل، لكن دون أدائك الصوتي الأصلي. في وضع النص يُولّد الكلام مباشرةً بصوت النموذج.'
+            : 'Seed-VC: يحوّل نبرة صوتك مع الحفاظ على أدائك وانفعالك، لكن النطق العربي قد يبدو مكسّراً (أكثر ملاءمة للإنجليزية).'}
+        </p>
+        {engine === 'xtts' && (
+          <button
+            type="button"
+            onClick={handleInstallArabicEngine}
+            disabled={installingArabic}
+            className="flex items-center gap-2 bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-white px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer disabled:cursor-not-allowed mt-2"
+          >
+            {installingArabic && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            تثبيت المحرك العربي (مرة واحدة لكل جلسة Colab)
+          </button>
+        )}
       </div>
 
       {/* 3 Voice Input Methods */}
@@ -807,6 +881,11 @@ const InferTab: React.FC<{
               <option value="en-US-GuyNeural">إنجليزي — رجالي</option>
               <option value="en-US-AriaNeural">إنجليزي — نسائي</option>
             </select>
+            {engine === 'xtts' && (
+              <p className="text-[11px] text-emerald-400 mt-1">
+                مع المحرك العربي يُولّد النص مباشرةً بصوت النموذج المختار بنطق عربي أصيل — هذا الاختيار يُستخدم فقط عند الرجوع التلقائي إلى Seed-VC.
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-xs text-slate-400 mb-1">النص المطلوب تحويله إلى صوت</label>

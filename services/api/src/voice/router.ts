@@ -7,12 +7,15 @@ import { JupyterExecutor } from '../colab/jupyter';
 import { ensureSession } from '../routes/auth';
 import {
   INSTALL_RVC_DEPS,
+  INSTALL_ARABIC_ENGINE,
   LIST_MODELS_SCRIPT,
   buildUploadScript,
   buildPreprocessScript,
   buildTrainScript,
   buildInferScript,
   buildTtsScript,
+  buildWhisperScript,
+  buildXttsScript,
 } from './python-scripts';
 
 export const voiceRouter = Router();
@@ -81,6 +84,16 @@ function extractJson(stdout: string): any {
     try { return JSON.parse(stdout.slice(firstBrace, lastBrace + 1)); } catch {}
   }
   return null;
+}
+
+/** Languages supported by XTTS-v2; anything else falls back to Arabic (app priority). */
+const XTTS_SUPPORTED_LANGS = new Set([
+  'en', 'es', 'fr', 'de', 'it', 'pt', 'pl', 'tr', 'ru', 'nl', 'cs', 'ar', 'zh', 'ja', 'ko', 'hi', 'hu',
+]);
+
+function toXttsLang(code: unknown): string {
+  const c = String(code || 'ar').toLowerCase().split('-')[0].trim();
+  return XTTS_SUPPORTED_LANGS.has(c) ? c : 'ar';
 }
 
 /**
@@ -213,6 +226,30 @@ voiceRouter.post('/setup', ensureSession, async (req: Request, res: Response) =>
     });
   } catch (err: any) {
     res.status(500).json({ error: 'SETUP_FAILED', message: err.message });
+  }
+});
+
+/**
+ * POST /api/voice/setup-arabic
+ * Install the Arabic-clarity engine (XTTS-v2 + Whisper) once per Colab session.
+ */
+voiceRouter.post('/setup-arabic', ensureSession, async (req: Request, res: Response) => {
+  try {
+    const { executor, kernelId } = await getJupyterExecutor(req);
+    const result = await executor.executeCode(kernelId, INSTALL_ARABIC_ENGINE, undefined, 900000);
+    const parsed = extractJson(result.stdout);
+    res.json({
+      success: result.status === 'ok' && parsed?.status === 'arabic_ready',
+      message: parsed?.status === 'arabic_ready'
+        ? 'تم تثبيت المحرك العربي (XTTS + Whisper) بنجاح'
+        : 'فشل تثبيت المحرك العربي — سيستمر Seed-VC كاحتياطي',
+      details: parsed,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      status: result.status,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: 'SETUP_ARABIC_FAILED', message: err.message });
   }
 });
 
@@ -376,7 +413,7 @@ voiceRouter.post('/train', ensureSession, async (req: Request, res: Response) =>
  */
 voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) => {
   try {
-    const { modelName, inputBase64, inputFilename = 'input.wav', pitch = 0 } = req.body;
+    const { modelName, inputBase64, inputFilename = 'input.wav', pitch = 0, engine = 'xtts' } = req.body;
     if (!modelName || !inputBase64) {
       return res.status(400).json({ error: 'MISSING_FIELDS', message: 'modelName و inputBase64 مطلوبان' });
     }
@@ -405,7 +442,47 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
       });
     }
 
-    // 2. Run inference
+    // 2. Arabic-clarity engine (default): Whisper transcription -> XTTS re-synthesis
+    //    in the model's voice. Words are reconstructed natively, so Arabic
+    //    pronunciation stays clear (original prosody is not preserved).
+    let transcript: string | undefined;
+    let detectedLanguage: string | undefined;
+    let fallbackReason: string | undefined;
+    if (engine !== 'seedvc') {
+      const whisperScript = buildWhisperScript(`/content/rvc_input/${safeInputName}`);
+      const whisperResult = await executor.executeCode(kernelId, whisperScript, undefined, 900000);
+      const whisperParsed = extractJson(whisperResult.stdout);
+      if (whisperParsed?.text && !whisperParsed.error && whisperResult.status === 'ok') {
+        transcript = String(whisperParsed.text);
+        detectedLanguage = whisperParsed.language;
+        const xttsScript = buildXttsScript(
+          cleanModelName,
+          transcript,
+          toXttsLang(detectedLanguage),
+          '/content/rvc_output/converted.wav'
+        );
+        const xttsResult = await executor.executeCode(kernelId, xttsScript, undefined, 900000);
+        const xttsParsed = extractJson(xttsResult.stdout);
+        if (xttsParsed?.audio_base64 && !xttsParsed.error && xttsResult.status === 'ok') {
+          return res.json({
+            success: true,
+            modelName: cleanModelName,
+            audioBase64: xttsParsed.audio_base64,
+            sampleRate: xttsParsed.sample_rate,
+            fileSizeKb: xttsParsed.file_size_kb,
+            engineUsed: 'xtts-whisper',
+            fallback: false,
+            transcript,
+            detectedLanguage,
+          });
+        }
+        fallbackReason = xttsParsed?.error || xttsResult.stderr || 'XTTS synthesis failed';
+      } else {
+        fallbackReason = whisperParsed?.error || whisperResult.stderr || 'Whisper transcription failed';
+      }
+    }
+
+    // 3. Seed-VC voice conversion (explicit choice or automatic fallback)
     const inferScript = buildInferScript(
       cleanModelName,
       `/content/rvc_input/${safeInputName}`,
@@ -431,6 +508,11 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
       audioBase64: parsed.audio_base64,
       sampleRate: parsed.sample_rate,
       fileSizeKb: parsed.file_size_kb,
+      engineUsed: 'seedvc',
+      fallback: engine !== 'seedvc',
+      fallbackReason,
+      transcript,
+      detectedLanguage,
     });
   } catch (err: any) {
     res.status(500).json({ error: 'INFER_FAILED', message: err.message });
@@ -444,7 +526,7 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
  */
 voiceRouter.post('/tts-infer', ensureSession, async (req: Request, res: Response) => {
   try {
-    const { modelName, text, voice = 'ar-SA-HamedNeural', lang = 'ar', pitch = 0 } = req.body;
+    const { modelName, text, voice = 'ar-SA-HamedNeural', lang = 'ar', pitch = 0, engine = 'xtts' } = req.body;
     if (!modelName || !text || !String(text).trim()) {
       return res.status(400).json({ error: 'MISSING_FIELDS', message: 'modelName و text مطلوبان' });
     }
@@ -463,7 +545,33 @@ voiceRouter.post('/tts-infer', ensureSession, async (req: Request, res: Response
       });
     }
 
-    // 1. Synthesize base speech from text
+    // 1. Arabic-clarity engine (default): XTTS-v2 synthesizes the text DIRECTLY
+    //    in the trained model's voice — no edge-tts -> Seed-VC double conversion.
+    let fallbackReason: string | undefined;
+    if (engine !== 'seedvc') {
+      const xttsScript = buildXttsScript(
+        cleanModelName,
+        cleanText,
+        toXttsLang(lang),
+        '/content/rvc_output/converted.wav'
+      );
+      const xttsResult = await executor.executeCode(kernelId, xttsScript, undefined, 900000);
+      const xttsParsed = extractJson(xttsResult.stdout);
+      if (xttsParsed?.audio_base64 && !xttsParsed.error && xttsResult.status === 'ok') {
+        return res.json({
+          success: true,
+          modelName: cleanModelName,
+          audioBase64: xttsParsed.audio_base64,
+          sampleRate: xttsParsed.sample_rate,
+          fileSizeKb: xttsParsed.file_size_kb,
+          engineUsed: 'xtts',
+          fallback: false,
+        });
+      }
+      fallbackReason = xttsParsed?.error || xttsResult.stderr || 'XTTS synthesis failed';
+    }
+
+    // 2. Legacy path: synthesize base speech from text, then Seed-VC conversion
     const ttsPath = '/content/rvc_input/tts_input.mp3';
     const ttsScript = buildTtsScript(cleanText, String(voice), String(lang), ttsPath);
     const ttsResult = await executor.executeCode(kernelId, ttsScript, undefined, 180000);
@@ -478,7 +586,7 @@ voiceRouter.post('/tts-infer', ensureSession, async (req: Request, res: Response
       });
     }
 
-    // 2. Convert synthesized speech using the trained voice model
+    // 3. Convert synthesized speech using the trained voice model
     const inferScript = buildInferScript(
       cleanModelName,
       ttsPath,
@@ -503,6 +611,9 @@ voiceRouter.post('/tts-infer', ensureSession, async (req: Request, res: Response
       audioBase64: inferParsed.audio_base64,
       sampleRate: inferParsed.sample_rate,
       fileSizeKb: inferParsed.file_size_kb,
+      engineUsed: 'seedvc',
+      fallback: engine !== 'seedvc',
+      fallbackReason,
     });
   } catch (err: any) {
     res.status(500).json({ error: 'TTS_INFER_FAILED', message: err.message });

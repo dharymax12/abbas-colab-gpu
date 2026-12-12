@@ -73,6 +73,38 @@ print(json.dumps({
 }, indent=2), flush=True)
 `;
 
+/** Install Arabic clarity engine: XTTS-v2 (multilingual TTS incl. Arabic) + Whisper ASR */
+export const INSTALL_ARABIC_ENGINE = `
+import subprocess, sys, json, shutil
+
+print("⏳ Installing Arabic engine (XTTS-v2 + Whisper) on T4 GPU...", flush=True)
+
+def ensure_pkg(import_name, pip_name=None):
+    try:
+        __import__(import_name)
+        return True
+    except ImportError:
+        pkg = pip_name or import_name
+        print(f"Installing {pkg}...", flush=True)
+        subprocess.run([sys.executable, "-m", "pip", "install", "-q", pkg], check=True)
+        return True
+
+ensure_pkg("TTS")  # Coqui TTS (XTTS-v2)
+ensure_pkg("whisper", "openai-whisper")
+
+import torch
+from TTS.api import TTS  # noqa: F401
+import whisper  # noqa: F401
+
+print(json.dumps({
+    "status": "arabic_ready",
+    "engine": "xtts-v2+whisper",
+    "cuda_available": torch.cuda.is_available(),
+    "gpu_name": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "No GPU",
+    "ffmpeg_available": shutil.which("ffmpeg") is not None
+}, indent=2), flush=True)
+`;
+
 /** Upload audio bytes (base64) to Colab and return the saved path */
 export function buildUploadScript(filename: string, base64Data: string, purpose: 'train' | 'infer'): string {
   const targetDir = purpose === 'train' ? '/content/rvc_dataset' : '/content/rvc_input';
@@ -106,17 +138,26 @@ files = [p for p in src_dir.iterdir() if p.is_file() and p.suffix.lower() in aud
 print(f"Found {len(files)} audio file(s)", flush=True)
 
 errors = []
+total_seconds = 0.0
 for idx, f in enumerate(files):
     try:
         tmp_wav = tmp_dir / f"conv_{idx}.wav"
+        # Trim leading/trailing silence + loudness-normalize so the reference
+        # slice (and any speaker profile) is clean speech, not gaps/noise.
+        af = ('silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.1,'
+              'areverse,'
+              'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.1,'
+              'areverse,'
+              'loudnorm=I=-16:TP=-1.5:LRA=11')
         proc = subprocess.run(
-            ['ffmpeg', '-y', '-i', str(f), '-t', '900', '-vn', '-ac', '1', '-ar', str(${sampleRate}), str(tmp_wav)],
+            ['ffmpeg', '-y', '-i', str(f), '-t', '900', '-vn', '-af', af, '-ac', '1', '-ar', str(${sampleRate}), str(tmp_wav)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
         )
         if proc.returncode != 0 or not tmp_wav.exists():
             errors.append(f"{f.name}: {proc.stderr[-300:]}")
             continue
         y, sr = sf.read(str(tmp_wav), dtype='float32')
+        total_seconds += len(y) / sr
         print(f"Decoded {f.name}: {len(y)/sr:.1f}s", flush=True)
         slice_len = ${sampleRate} * 15
         for i, start in enumerate(range(0, len(y), slice_len)):
@@ -133,6 +174,7 @@ print(json.dumps({
     "status": "preprocessed",
     "files_found": len(files),
     "slices": len(slices),
+    "total_seconds": round(total_seconds, 1),
     "errors": errors,
     "output_dir": str(out_dir)
 }), flush=True)
@@ -322,31 +364,94 @@ else:
                 "progress_pct": round(epoch / ${epochs} * 100, 1)
             }), flush=True)
 
-    # Build clean 20-second Seed-VC reference audio from highest-energy speech slices
+    # Build the speaker reference from the longest CONTINUOUS clean-speech run
+    # (not spliced highest-energy slices): fewer boundary artifacts, no music/
+    # silence starts, much clearer Arabic articulation for Seed-VC & XTTS.
     import base64, soundfile as sf
-    ref_chunks = []
-    scored = []
+    best = None  # (score, samples_22050)
     for wp in wav_files:
         y_w, sr_w = sf.read(str(wp), dtype='float32')
         if y_w.ndim > 1:
             y_w = y_w.mean(axis=1)
-        rms = float(np.sqrt(np.mean(y_w ** 2))) if len(y_w) > 0 else 0.0
-        scored.append((rms, y_w, sr_w))
-    scored.sort(key=lambda x: x[0], reverse=True)
-
-    target_samples = int(22050 * 22)  # ~22 seconds optimal for Seed-VC speaker encoder
-    acc_samples = 0
-    for _, y_w, sr_w in scored:
+        if len(y_w) < sr_w * 2:
+            continue
         if sr_w != 22050:
-            y_t = torchaudio.transforms.Resample(sr_w, 22050)(torch.from_numpy(y_w).unsqueeze(0)).squeeze(0).numpy()
-        else:
-            y_t = y_w
-        ref_chunks.append(y_t)
-        acc_samples += len(y_t)
-        if acc_samples >= target_samples:
-            break
+            y_w = torchaudio.transforms.Resample(sr_w, 22050)(torch.from_numpy(y_w).unsqueeze(0)).squeeze(0).numpy()
+            sr_w = 22050
+        frame = int(sr_w * 0.5)
+        n_frames = len(y_w) // frame
+        if n_frames < 4:
+            continue
+        rms = np.array([float(np.sqrt(np.mean(y_w[i*frame:(i+1)*frame] ** 2))) for i in range(n_frames)])
+        peak_rms = float(np.percentile(rms, 95)) if len(rms) else 0.0
+        thr = max(0.012, peak_rms * 0.12)
+        speech = rms > thr
+        best_run = (0, 0)
+        run_start = None
+        run_end = -1
+        gap = 0
+        for i, is_speech in enumerate(speech):
+            if is_speech:
+                if run_start is None:
+                    run_start = i
+                gap = 0
+                run_end = i
+            elif run_start is not None:
+                gap += 1
+                if gap > 1:
+                    if run_end - run_start > best_run[1] - best_run[0]:
+                        best_run = (run_start, run_end)
+                    run_start = None
+                    gap = 0
+        if run_start is not None and run_end - run_start > best_run[1] - best_run[0]:
+            best_run = (run_start, run_end)
+        s_idx, e_idx = best_run
+        if e_idx - s_idx < 3:  # need at least ~2s of continuous speech
+            continue
+        start_samp = max(0, int(s_idx * frame - sr_w * 0.25))
+        end_samp = min(len(y_w), int((e_idx + 1) * frame + sr_w * 0.25))
+        seg = y_w[start_samp:end_samp]
+        seg_rms = float(np.sqrt(np.mean(seg ** 2))) if len(seg) else 0.0
+        score = (len(seg) / sr_w) * (1.0 + min(seg_rms * 8.0, 2.0))
+        if best is None or score > best[0]:
+            best = (score, seg)
 
-    ref_wave = np.concatenate(ref_chunks)[:target_samples] if ref_chunks else np.zeros(22050, dtype=np.float32)
+    if best is not None and len(best[1]) >= int(22050 * 3):
+        ref_wave = best[1][:int(22050 * 20)].astype(np.float32)
+    else:
+        # Fallback: concatenate highest-energy slices (very short training audio)
+        scored = []
+        for wp in wav_files:
+            y_w, sr_w = sf.read(str(wp), dtype='float32')
+            if y_w.ndim > 1:
+                y_w = y_w.mean(axis=1)
+            rms_w = float(np.sqrt(np.mean(y_w ** 2))) if len(y_w) > 0 else 0.0
+            scored.append((rms_w, y_w, sr_w))
+        scored.sort(key=lambda x: x[0], reverse=True)
+        target_samples = int(22050 * 22)
+        acc_samples = 0
+        ref_chunks = []
+        for _, y_w, sr_w in scored:
+            if sr_w != 22050:
+                y_t = torchaudio.transforms.Resample(sr_w, 22050)(torch.from_numpy(y_w).unsqueeze(0)).squeeze(0).numpy()
+            else:
+                y_t = y_w
+            ref_chunks.append(y_t)
+            acc_samples += len(y_t)
+            if acc_samples >= target_samples:
+                break
+        ref_wave = np.concatenate(ref_chunks)[:target_samples].astype(np.float32) if ref_chunks else np.zeros(22050, dtype=np.float32)
+
+    # Peak-normalize + tiny edge fades so the reference starts/ends cleanly
+    peak_ref = float(np.max(np.abs(ref_wave))) if len(ref_wave) else 0.0
+    if peak_ref > 1e-4:
+        ref_wave = (ref_wave * (0.9 / peak_ref)).astype(np.float32)
+    fade_n = min(int(22050 * 0.05), len(ref_wave) // 4) if len(ref_wave) >= 4 else 0
+    if fade_n > 0:
+        ramp = np.linspace(0.0, 1.0, fade_n, dtype=np.float32)
+        ref_wave[:fade_n] *= ramp
+        ref_wave[-fade_n:] *= ramp[::-1]
+
     ref_wav_path = str(model_dir / 'reference.wav')
     sf.write(ref_wav_path, ref_wave, 22050)
     with open(ref_wav_path, 'rb') as rf:
@@ -514,14 +619,25 @@ else:
             ref_bytes = base64.b64decode(checkpoint['ref_audio_b64'])
             with open(ref_path, 'wb') as rf:
                 rf.write(ref_bytes)
-            # Trim target reference to 10s (optimal for Seed-VC DiT context window & Arabic clarity)
-            ref_10s = '/content/rvc_tmp_infer/target_ref_10s.wav'
+            # Clean the target reference: trim edge silence + loudnorm, cap 30s.
+            # (Previously the arbitrary first 10s were used, silence included.)
+            ref_clean = '/content/rvc_tmp_infer/target_ref_clean.wav'
+            af_ref = ('silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.08,'
+                      'areverse,'
+                      'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.08,'
+                      'areverse,'
+                      'loudnorm=I=-16:TP=-1.5:LRA=11')
             proc_ref = subprocess.run(
-                ['ffmpeg', '-y', '-i', ref_path, '-t', '10', '-ac', '1', '-ar', '22050', ref_10s],
+                ['ffmpeg', '-y', '-i', ref_path, '-t', '30', '-af', af_ref, '-ac', '1', '-ar', '22050', ref_clean],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
             )
-            if proc_ref.returncode == 0 and os.path.exists(ref_10s):
-                ref_path = ref_10s
+            if proc_ref.returncode == 0 and os.path.exists(ref_clean):
+                try:
+                    ref_info = sf.info(ref_clean)
+                    if ref_info.frames / max(ref_info.samplerate, 1) >= 3.0:
+                        ref_path = ref_clean
+                except Exception:
+                    pass
 
             seed_out_dir = '/content/rvc_output/seed_vc_out'
             shutil.rmtree(seed_out_dir, ignore_errors=True)
@@ -677,6 +793,159 @@ else:
         }), flush=True)
 
     _run_infer()
+`;
+}
+
+/**
+ * Transcribe speech with Whisper (auto language detection, large-v3) —
+ * used by the Arabic-clarity engine so words are re-synthesized natively
+ * instead of being mangled by cross-lingual voice conversion.
+ */
+export function buildWhisperScript(inputFile: string): string {
+  return `
+import os, json, torch
+input_file = ${JSON.stringify(inputFile)}
+try:
+    import whisper
+    device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    model = whisper.load_model('large-v3', device=device)
+    result = model.transcribe(input_file, beam_size=5, condition_on_previous_text=False)
+    text = ' '.join(seg.get('text', '').strip() for seg in result.get('segments', [])).strip()
+    if not text:
+        text = (result.get('text') or '').strip()
+    lang = result.get('language') or 'ar'
+    del model
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    if not text.strip():
+        print(json.dumps({"error": "لم يتعرف Whisper على أي كلام واضح في الملف الصوتي"}, ensure_ascii=False), flush=True)
+    else:
+        print(json.dumps({"status": "transcribed", "text": text, "language": lang}, ensure_ascii=False), flush=True)
+except Exception as e:
+    print(json.dumps({"error": f"Whisper transcription failed: {e}"}, ensure_ascii=False), flush=True)
+`;
+}
+
+/**
+ * Arabic-clarity synthesis: generate speech DIRECTLY from text in the trained
+ * model's voice with XTTS-v2 (multilingual incl. Arabic, zero-shot cloning
+ * from the checkpoint's reference audio). No edge-tts -> Seed-VC double
+ * conversion, so Arabic phonemes (ع ح ط ض...) are pronounced natively.
+ */
+export function buildXttsScript(
+  modelName: string,
+  text: string,
+  lang: string = 'ar',
+  outputFile: string = '/content/rvc_output/converted.wav'
+): string {
+  return `
+import os, sys, json, base64, subprocess, re
+import torch
+import numpy as np
+import soundfile as sf
+
+device = 'cuda' if torch.cuda.is_available() else 'cpu'
+os.makedirs(os.path.dirname(${JSON.stringify(outputFile)}), exist_ok=True)
+os.makedirs('/content/arabic_tmp', exist_ok=True)
+model_path = '/content/rvc_models/${modelName}/${modelName}.pth'
+text = ${JSON.stringify(text)}
+lang = ${JSON.stringify(lang)}
+out_path = ${JSON.stringify(outputFile)}
+
+if not os.path.exists(model_path):
+    print(json.dumps({"error": f"Model not found: {model_path}"}, ensure_ascii=False), flush=True)
+else:
+    checkpoint = torch.load(model_path, map_location='cpu', weights_only=False)
+    ref_b64 = checkpoint.get('ref_audio_b64') if isinstance(checkpoint, dict) else None
+    if not ref_b64:
+        print(json.dumps({"error": "النموذج لا يحتوي على مقطع مرجعي — أعد تدريب النموذج بصوت أطول (يُفضّل 3-5 دقائق)"}, ensure_ascii=False), flush=True)
+    else:
+        raw_ref = '/content/arabic_tmp/ref_raw.wav'
+        with open(raw_ref, 'wb') as f:
+            f.write(base64.b64decode(ref_b64))
+        ref_path = '/content/arabic_tmp/ref_clean.wav'
+        af = ('silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.08,'
+              'areverse,'
+              'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.08,'
+              'areverse,'
+              'loudnorm=I=-16:TP=-1.5:LRA=11')
+        proc_ref = subprocess.run(
+            ['ffmpeg', '-y', '-i', raw_ref, '-t', '30', '-af', af, '-ac', '1', '-ar', '22050', ref_path],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        )
+        if proc_ref.returncode != 0 or not os.path.exists(ref_path):
+            ref_path = raw_ref
+        ref_secs = 0.0
+        try:
+            ref_info = sf.info(ref_path)
+            ref_secs = ref_info.frames / max(ref_info.samplerate, 1)
+        except Exception:
+            ref_secs = 0.0
+        if ref_secs < 3.0:
+            print(json.dumps({"error": "المقطع المرجعي في النموذج قصير جداً (أقل من 3 ثوان بعد التنظيف) — أعد تدريب النموذج بصوت أطول (3-5 دقائق واضحة بصوت واحد)"}, ensure_ascii=False), flush=True)
+        else:
+            # Split text into sentence chunks of at most ~280 chars for stable XTTS synthesis
+            chunks = []
+            parts = re.split(r'(?<=[.!?؟؛\\n])\\s+', text.strip())
+            buf = ''
+            for p in parts:
+                p = p.strip()
+                if not p:
+                    continue
+                if len(buf) + len(p) + 1 <= 280:
+                    buf = (buf + ' ' + p).strip()
+                else:
+                    if buf:
+                        chunks.append(buf)
+                    while len(p) > 280:
+                        cut = p.rfind(' ', 0, 280)
+                        if cut < 80:
+                            cut = 280
+                        chunks.append(p[:cut].strip())
+                        p = p[cut:].strip()
+                    buf = p
+            if buf:
+                chunks.append(buf)
+            if not chunks and text.strip():
+                chunks = [text.strip()]
+
+            from TTS.api import TTS
+            tts = TTS(model_name='tts_models/multilingual/multi-dataset/xtts_v2')
+            try:
+                tts.to(device)
+            except Exception:
+                pass
+
+            pieces = []
+            sample_rate = 24000
+            for idx, chunk in enumerate(chunks):
+                part_path = f'/content/arabic_tmp/part_{idx}.wav'
+                tts.tts_to_file(text=chunk, speaker_wav=ref_path, language=lang, file_path=part_path)
+                y, sr = sf.read(part_path, dtype='float32')
+                if y.ndim > 1:
+                    y = y.mean(axis=1)
+                if sr != sample_rate:
+                    import torchaudio
+                    y = torchaudio.transforms.Resample(sr, sample_rate)(torch.from_numpy(y).unsqueeze(0)).squeeze(0).numpy()
+                pieces.append(y.astype(np.float32))
+                if idx < len(chunks) - 1:
+                    pieces.append(np.zeros(int(sample_rate * 0.12), dtype=np.float32))
+
+            audio = np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float32)
+            peak = float(np.max(np.abs(audio))) if len(audio) else 0.0
+            if peak > 1e-4:
+                audio = np.clip(audio * (0.92 / peak), -1.0, 1.0).astype(np.float32)
+            sf.write(out_path, audio, sample_rate)
+            with open(out_path, 'rb') as f:
+                audio_b64 = base64.b64encode(f.read()).decode('utf-8')
+            print(json.dumps({
+                "status": "inference_complete",
+                "engine": "xtts-arabic",
+                "chunks": len(chunks),
+                "sample_rate": sample_rate,
+                "file_size_kb": round(os.path.getsize(out_path) / 1024, 1),
+                "audio_base64": audio_b64
+            }, ensure_ascii=False), flush=True)
 `;
 }
 

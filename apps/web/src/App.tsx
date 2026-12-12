@@ -76,12 +76,12 @@ export const App: React.FC = () => {
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('auth_success')) {
       appendLog('⚠️ انتهت صلاحية بيئة Colab T4 من طرف Google. يرجى تخصيص بيئة جديدة.');
-      window.history.replaceState({}, document.title, window.location.pathname);
+      window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
     } else if (urlParams.get('auth_error')) {
       const errReason = urlParams.get('error_description') || urlParams.get('auth_error');
       setError(`خطأ أثناء المصادقة مع Google: ${errReason}`);
       appendLog(`[خطأ مصادقة]: ${errReason}`);
-      window.history.replaceState({}, document.title, window.location.pathname);
+      window.history.replaceState({}, document.title, window.location.pathname + window.location.hash);
     }
 
     refreshAuth();
@@ -373,6 +373,10 @@ export const App: React.FC = () => {
           Abbas Colab GPU — Google Colaboratory REST API v1beta &amp; NVIDIA T4 Developer Platform
         </div>
         <div className="flex items-center justify-center gap-4">
+          <a href="#/" className="text-indigo-400 hover:underline">
+            الصفحة التعريفية
+          </a>
+          <span className="text-slate-700">|</span>
           <a href="/privacy.html" className="text-indigo-400 hover:underline">
             سياسة الخصوصية (Privacy Policy)
           </a>
