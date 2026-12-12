@@ -42,7 +42,7 @@ export class DriveClient {
         fields: 'files(id, name, webViewLink)',
         pageSize: 1,
       },
-      ...getAxiosProxyConfig(),
+      ...getAxiosProxyConfig(), timeout: 30000,
     });
 
     const existing = searchRes.data?.files?.[0];
@@ -64,7 +64,7 @@ export class DriveClient {
         params: {
           fields: 'id, name, webViewLink',
         },
-        ...getAxiosProxyConfig(),
+        ...getAxiosProxyConfig(), timeout: 30000,
       }
     );
 
@@ -82,7 +82,7 @@ export class DriveClient {
     const searchRes = await axios.get(`${DRIVE_API_BASE}/files`, {
       headers: this.headers,
       params: { q: query, fields: 'files(id, name, webViewLink)', pageSize: 1 },
-      ...getAxiosProxyConfig(),
+      ...getAxiosProxyConfig(), timeout: 30000,
     });
 
     const existing = searchRes.data?.files?.[0];
@@ -100,7 +100,7 @@ export class DriveClient {
       {
         headers: { ...this.headers, 'Content-Type': 'application/json' },
         params: { fields: 'id, name, webViewLink' },
-        ...getAxiosProxyConfig(),
+        ...getAxiosProxyConfig(), timeout: 30000,
       }
     );
 
@@ -120,7 +120,7 @@ export class DriveClient {
         orderBy: 'name',
         pageSize: 100,
       },
-      ...getAxiosProxyConfig(),
+      ...getAxiosProxyConfig(), timeout: 30000,
     });
 
     return {
@@ -141,7 +141,7 @@ export class DriveClient {
         orderBy: 'modifiedTime desc',
         pageSize: 100,
       },
-      ...getAxiosProxyConfig(),
+      ...getAxiosProxyConfig(), timeout: 30000,
     });
 
     return (res.data?.files || []) as DriveFileItem[];
@@ -166,7 +166,7 @@ export class DriveClient {
         fields: 'files(id, name)',
         pageSize: 1,
       },
-      ...getAxiosProxyConfig(),
+      ...getAxiosProxyConfig(), timeout: 30000,
     });
     if (inAppRes.data?.files?.[0]?.id) {
       return inAppRes.data.files[0].id;
@@ -178,7 +178,7 @@ export class DriveClient {
         const meta = await axios.get(`${DRIVE_API_BASE}/files/${encodeURIComponent(trimmed)}`, {
           headers: this.headers,
           params: { fields: 'id, mimeType' },
-          ...getAxiosProxyConfig(),
+          ...getAxiosProxyConfig(), timeout: 30000,
         });
         if (meta.data?.id) return meta.data.id;
       } catch {
@@ -194,7 +194,7 @@ export class DriveClient {
         fields: 'files(id, name)',
         pageSize: 1,
       },
-      ...getAxiosProxyConfig(),
+      ...getAxiosProxyConfig(), timeout: 30000,
     });
     if (globalRes.data?.files?.[0]?.id) {
       return globalRes.data.files[0].id;
@@ -216,7 +216,7 @@ export class DriveClient {
         orderBy: 'modifiedTime desc',
         pageSize: 100,
       },
-      ...getAxiosProxyConfig(),
+      ...getAxiosProxyConfig(), timeout: 30000,
     });
 
     return {
@@ -304,6 +304,7 @@ export class DriveClient {
       },
       maxBodyLength: Infinity,
       maxContentLength: Infinity,
+      timeout: 180000,
       ...getAxiosProxyConfig(),
     });
 
@@ -317,14 +318,14 @@ export class DriveClient {
     const metaRes = await axios.get(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`, {
       headers: this.headers,
       params: { fields: 'id, name, mimeType' },
-      ...getAxiosProxyConfig(),
+      ...getAxiosProxyConfig(), timeout: 30000,
     });
 
     const contentRes = await axios.get(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`, {
       headers: this.headers,
       params: { alt: 'media' },
       responseType: 'arraybuffer',
-      ...getAxiosProxyConfig(),
+      ...getAxiosProxyConfig(), timeout: 30000,
     });
 
     return {
@@ -340,7 +341,7 @@ export class DriveClient {
   async deleteFile(fileId: string): Promise<void> {
     await axios.delete(`${DRIVE_API_BASE}/files/${encodeURIComponent(fileId)}`, {
       headers: this.headers,
-      ...getAxiosProxyConfig(),
+      ...getAxiosProxyConfig(), timeout: 30000,
     });
   }
 }

@@ -45,6 +45,32 @@ async function apiDelete(path: string) {
   return data;
 }
 
+/** Poll live Colab job logs and stream them into the UI log (returns a stop fn). */
+function pollJobLogs(jobId: string, onLog: (m: string) => void, intervalMs = 3000) {
+  let since = 0;
+  const timer = setInterval(async () => {
+    try {
+      const st = await apiGet(`/voice/job-logs?jobId=${jobId}&since=${since}`);
+      for (const e of st.entries || []) {
+        since = e.seq;
+        const txt = String(e.text || '').trim();
+        if (!txt) continue;
+        if (txt.startsWith('{')) {
+          try {
+            const j = JSON.parse(txt);
+            if (j.progress) onLog(`⚙️ ${j.progress}`);
+            else if (j.status === 'training_progress') onLog(`⚙️ التدريب: ${j.progress_pct}% — epoch ${j.epoch}/${j.total_epochs}`);
+            else if (j.status === 'training_complete') onLog('⚙️ اكتملت حلقة التدريب في Colab — حفظ النموذج…');
+          } catch {}
+        } else if (e.type === 'stdout' || e.type === 'stderr' || e.type === 'error') {
+          onLog(`⚙️ ${txt.slice(0, 300)}`);
+        }
+      }
+    } catch {}
+  }, intervalMs);
+  return () => clearInterval(timer);
+}
+
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -209,10 +235,13 @@ const TrainTab: React.FC<{
     if (sourceMode === 'mic' && !file) return setError('قم بتسجيل صوتك أولاً بقراءة النص الظاهر ثم إيقاف التسجيل');
     if (sourceMode === 'drive' && !driveFolderInput.trim()) return setError('اختر مجلداً أو أدخل مسار/رابط مجلد Google Drive');
     setError(null);
+    const jobId = `train-${Date.now()}`;
+    let stopPolling: (() => void) | undefined;
 
     try {
       // 1. Prepare audio in Colab + Drive
       setPhase('uploading'); setProgress(10);
+      stopPolling = pollJobLogs(jobId, onLog);
 
       if ((sourceMode === 'local' || sourceMode === 'mic') && file) {
         onLog(`📤 رفع ${sourceMode === 'mic' ? 'التسجيل الصوتي' : 'الملف المحلي'} "${file.name}" إلى Colab وحفظه في Google Drive/${cleanModelName}…`);
@@ -224,6 +253,7 @@ const TrainTab: React.FC<{
           saveToDrive: true,
           modelName: cleanModelName,
           mimeType: file.type || 'audio/wav',
+          jobId,
         });
         onLog(`✅ تم رفع ${file.name} إلى Colab`);
         if (upRes.driveSaved) {
@@ -243,7 +273,7 @@ const TrainTab: React.FC<{
       // 2. Preprocess
       setPhase('preprocessing'); setProgress(25);
       onLog('🔧 معالجة الصوت وتقطيعه إلى شرائح…');
-      const ppRes = await apiPost('/voice/preprocess', { modelName: cleanModelName });
+      const ppRes = await apiPost('/voice/preprocess', { modelName: cleanModelName, jobId });
       if (!ppRes.success || !ppRes.details?.slices) {
         if (ppRes.stdout) onLog(`📄 مخرجات المعالجة:\n${ppRes.stdout}`);
         throw new Error(ppRes.stderr || 'فشلت معالجة الصوت أو لم يتم العثور على شرائح صالحة (تأكد أن مدة الصوت > ثانيتين)');
@@ -254,7 +284,7 @@ const TrainTab: React.FC<{
       setPhase('training'); setProgress(30);
       onLog(`🚀 بدء تدريب نموذج "${cleanModelName}" على T4 GPU…`);
       const trainRes = await apiPost('/voice/train', {
-        modelName: cleanModelName, epochs, batchSize: 8, resumeFromExisting: resumeExisting
+        modelName: cleanModelName, epochs, batchSize: 8, resumeFromExisting: resumeExisting, jobId
       });
 
       if (trainRes.success) {
@@ -274,6 +304,8 @@ const TrainTab: React.FC<{
       setPhase('error');
       setError(e.message);
       onLog(`❌ خطأ في التدريب: ${e.message}`);
+    } finally {
+      stopPolling?.();
     }
   };
 

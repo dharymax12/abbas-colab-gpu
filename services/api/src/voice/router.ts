@@ -136,7 +136,11 @@ function makeJobLogger(jobId: string | undefined) {
 function registerJob(jobId: string | undefined, label: string) {
   if (!jobId) return;
   pruneJobLogs();
-  jobLogs.set(jobId, { entries: [], createdAt: Date.now() });
+  // Sequential calls (upload -> preprocess -> train) share one jobId: keep
+  // existing entries and append the new stage instead of resetting.
+  if (!jobLogs.has(jobId)) {
+    jobLogs.set(jobId, { entries: [], createdAt: Date.now() });
+  }
   jobLogAppend(jobId, 'status', label);
 }
 
@@ -209,6 +213,75 @@ else:
     return { saved: true, fileId: parsed.id, folderPath };
   }
   return { saved: false, folderPath, error: parsed?.error || execRes.stderr || 'تعذر رفع النموذج إلى Drive' };
+}
+
+/**
+ * Uploads a training file that already exists inside Colab (e.g.
+ * `/content/rvc_dataset/<name>`) directly to Google Drive from within the
+ * Colab runtime. This replaces the Render-server-side upload, whose axios
+ * request (no timeout) could hang the whole training flow indefinitely.
+ * Folder id resolution stays on the server (small calls, now with timeouts).
+ */
+async function uploadTrainingFileFromColabToDrive(
+  executor: JupyterExecutor,
+  kernelId: string,
+  sessionId: string,
+  opts: { localPath: string; filename: string; mimeType: string; subfolderName: string; jobIdStr?: string }
+): Promise<{ saved: boolean; fileId?: string; error?: string }> {
+  const session = getSession(sessionId);
+  if (!checkDriveScope(session?.scope)) {
+    return { saved: false, error: 'لم يتم منح صلاحية Google Drive' };
+  }
+  const accessToken = await getValidAccessToken(sessionId);
+  const drive = new DriveClient(accessToken);
+  const folder = await drive.ensureSubfolder(opts.subfolderName);
+  const existing = (await drive.listFilesInFolder(folder.id).catch(() => []))
+    .find((f) => f.name === opts.filename);
+  const existingId = existing?.id || '';
+
+  const script = `
+import os, json, uuid, urllib.request
+local_path = ${JSON.stringify(opts.localPath)}
+if not os.path.exists(local_path):
+    print(json.dumps({"uploaded": False, "error": f"Local file missing in Colab: {local_path}"}, ensure_ascii=False), flush=True)
+else:
+    with open(local_path, 'rb') as f:
+        file_bytes = f.read()
+    boundary = f"abbas_train_{uuid.uuid4().hex}"
+    existing_id = ${JSON.stringify(existingId)}
+    mime_type = ${JSON.stringify(opts.mimeType)}
+    metadata = {"name": ${JSON.stringify(opts.filename)}}
+    if not existing_id:
+        metadata["parents"] = [${JSON.stringify(folder.id)}]
+    part1 = (
+        f"--{boundary}\\r\\nContent-Type: application/json; charset=UTF-8\\r\\n\\r\\n"
+        + json.dumps(metadata)
+        + f"\\r\\n--{boundary}\\r\\nContent-Type: {mime_type}\\r\\n\\r\\n"
+    ).encode("utf-8")
+    part3 = f"\\r\\n--{boundary}--".encode("utf-8")
+    body = part1 + file_bytes + part3
+    if existing_id:
+        url = f"https://www.googleapis.com/upload/drive/v3/files/{existing_id}?uploadType=multipart&fields=id,name,size"
+        method = "PATCH"
+    else:
+        url = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size"
+        method = "POST"
+    req = urllib.request.Request(url, data=body, method=method, headers={
+        "Authorization": "Bearer " + ${JSON.stringify(accessToken)},
+        "Content-Type": f"multipart/related; boundary={boundary}",
+        "Content-Length": str(len(body)),
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=240) as resp:
+            res_data = json.loads(resp.read().decode("utf-8"))
+        print(json.dumps({"uploaded": True, "id": res_data.get("id"), "name": res_data.get("name"), "size": res_data.get("size")}, ensure_ascii=False), flush=True)
+    except Exception as e:
+        print(json.dumps({"uploaded": False, "error": str(e)}, ensure_ascii=False), flush=True)
+`;
+  const execRes = await executor.executeCode(kernelId, script, makeJobLogger(opts.jobIdStr), 300000);
+  const parsed = extractJson(execRes.stdout);
+  if (parsed?.uploaded) return { saved: true, fileId: parsed.id };
+  return { saved: false, error: parsed?.error || (execRes.stderr || '').slice(-500) || 'تعذر رفع الملف إلى Drive من Colab' };
 }
 
 /**
@@ -309,7 +382,9 @@ voiceRouter.post('/setup-arabic', ensureSession, async (req: Request, res: Respo
  */
 voiceRouter.post('/upload', ensureSession, async (req: Request, res: Response) => {
   try {
-    const { filename, base64, purpose = 'train', saveToDrive = false, modelName, mimeType } = req.body;
+    const { filename, base64, purpose = 'train', saveToDrive = false, modelName, mimeType, jobId } = req.body;
+    const jobIdStr: string | undefined = typeof jobId === 'string' && jobId ? jobId : undefined;
+    registerJob(jobIdStr, 'رفع الملف إلى بيئة Colab…');
     if (!filename || !base64) {
       return res.status(400).json({ error: 'MISSING_FIELDS', message: 'filename و base64 مطلوبان' });
     }
@@ -322,25 +397,30 @@ voiceRouter.post('/upload', ensureSession, async (req: Request, res: Response) =
 
     const { executor, kernelId } = await getJupyterExecutor(req);
     const script = buildUploadScript(filename, base64, purpose as 'train' | 'infer');
-    const result = await executor.executeCode(kernelId, script, undefined, 300000);
+    const result = await executor.executeCode(kernelId, script, makeJobLogger(jobIdStr), 300000);
     const parsed = extractJson(result.stdout);
 
     let driveSaved = false;
     let driveError: string | undefined;
-    if (saveToDrive && modelName) {
+    if (saveToDrive && modelName && result.status === 'ok') {
       try {
         const sessionId = (req as any).sessionId;
-        const session = getSession(sessionId);
-        if (checkDriveScope(session?.scope)) {
-          const token = await getValidAccessToken(sessionId);
-          await new DriveClient(token).uploadFileToAppFolder(
-            filename,
-            base64,
-            mimeType || 'audio/wav',
-            String(modelName).trim()
-          );
-          driveSaved = true;
-        }
+        const safeName = String(filename).split(/[/\\]/).pop() || 'audio.wav';
+        jobLogAppend(jobIdStr, 'status', 'تمت كتابة الملف في Colab — حفظ نسخة Drive من داخل Colab…');
+        const up = await uploadTrainingFileFromColabToDrive(executor, kernelId, sessionId, {
+          localPath: `/content/rvc_dataset/${safeName}`,
+          filename: safeName,
+          mimeType: mimeType || 'audio/wav',
+          subfolderName: String(modelName).trim(),
+          jobIdStr,
+        });
+        driveSaved = up.saved;
+        driveError = up.error;
+        jobLogAppend(
+          jobIdStr,
+          'status',
+          driveSaved ? 'تم حفظ نسخة الملف في Google Drive' : `تعذر حفظ نسخة Drive (يستمر التدريب من نسخة Colab): ${driveError || ''}`
+        );
       } catch (dErr: any) {
         driveError = dErr.message;
       }
@@ -365,12 +445,15 @@ voiceRouter.post('/upload', ensureSession, async (req: Request, res: Response) =
  */
 voiceRouter.post('/preprocess', ensureSession, async (req: Request, res: Response) => {
   try {
-    const { modelName, sampleRate = 40000 } = req.body;
+    const { modelName, sampleRate = 40000, jobId } = req.body;
     if (!modelName) return res.status(400).json({ error: 'MISSING_MODEL_NAME' });
+    const jobIdStr: string | undefined = typeof jobId === 'string' && jobId ? jobId : undefined;
+    registerJob(jobIdStr, 'معالجة الصوت وتقطيعه إلى شرائح…');
 
     const { executor, kernelId } = await getJupyterExecutor(req);
     const script = buildPreprocessScript(modelName, sampleRate);
-    const result = await executor.executeCode(kernelId, script, undefined, 300000);
+    const result = await executor.executeCode(kernelId, script, makeJobLogger(jobIdStr), 300000);
+    jobLogAppend(jobIdStr, 'status', `انتهت المعالجة (الحالة: ${result.status})`);
     const parsed = extractJson(result.stdout);
     const ok = result.status === 'ok' && parsed?.status === 'preprocessed' && (parsed?.slices ?? 0) > 0;
 
@@ -398,7 +481,9 @@ voiceRouter.post('/preprocess', ensureSession, async (req: Request, res: Respons
  */
 voiceRouter.post('/train', ensureSession, async (req: Request, res: Response) => {
   try {
-    const { modelName, epochs = 100, batchSize = 8, sampleRate = 40000, resumeFromExisting = false } = req.body;
+    const { modelName, epochs = 100, batchSize = 8, sampleRate = 40000, resumeFromExisting = false, jobId } = req.body;
+    const jobIdStr: string | undefined = typeof jobId === 'string' && jobId ? jobId : undefined;
+    registerJob(jobIdStr, 'بدء تدريب النموذج على T4 GPU…');
     if (!modelName) return res.status(400).json({ error: 'MISSING_MODEL_NAME' });
 
     const cleanModelName = String(modelName).trim();
@@ -414,6 +499,9 @@ voiceRouter.post('/train', ensureSession, async (req: Request, res: Response) =>
     const logs: string[] = [];
     const result = await executor.executeCode(kernelId, script, (log) => {
       logs.push(log.text);
+      if (log?.type === 'stdout' || log?.type === 'stderr' || log?.type === 'error') {
+        jobLogAppend(jobIdStr, log.type, log.text);
+      }
     }, 600000);
 
     // Parse all progress lines
