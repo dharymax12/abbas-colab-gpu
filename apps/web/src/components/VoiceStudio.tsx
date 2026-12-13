@@ -578,35 +578,10 @@ const InferTab: React.FC<{
   // 'xtts' = Arabic-clarity engine (Whisper/XTTS, native Arabic pronunciation)
   // 'seedvc' = legacy voice conversion (preserves source performance)
   const [engine, setEngine] = useState<'xtts' | 'seedvc'>('xtts');
-  const [installingArabic, setInstallingArabic] = useState(false);
   const [elapsedSec, setElapsedSec] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
-
-  const handleInstallArabicEngine = async () => {
-    setInstallingArabic(true);
-    setError(null);
-    onLog('📥 جاري تثبيت المحرك العربي (XTTS + Whisper) على T4… أول تثبيت قد يستغرق عدة دقائق (تنزيل النماذج)');
-    try {
-      const res = await apiPost('/voice/setup-arabic', {});
-      if (res.success) {
-        onLog('✅ المحرك العربي جاهز للاستخدام');
-      } else {
-        const tail = [
-          res.errorTail,
-          res.stderr,
-          ...(Array.isArray(res.details?.errors) ? res.details.errors : []),
-        ].filter(Boolean).join('\n').trim().slice(-900);
-        onLog(`⚠️ فشل تثبيت المحرك العربي — سيستمر Seed-VC كاحتياطي${tail ? `\nسبب الفشل: ${tail}` : ''}`);
-      }
-    } catch (e: any) {
-      setError(e.message);
-      onLog(`❌ فشل تثبيت المحرك العربي: ${e.message}`);
-    } finally {
-      setInstallingArabic(false);
-    }
-  };
 
   const [loading, setLoading] = useState(false);
   const [audioB64, setAudioB64] = useState<string | null>(null);
@@ -727,7 +702,7 @@ const InferTab: React.FC<{
           jobId,
         }, undefined, undefined, ctrl.signal);
         setAudioB64(res.audioBase64);
-        if (res.fallback) onLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر التثبيت أعلاه.`);
+        if (res.fallback) onLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر «تثبيت المحرك العربي» في لوحة التحكم أعلاه (بجانب زر مكتبات RVC).`);
         onLog(`✅ تم إنشاء الصوت من النص وتحويله (${res.engineUsed === 'xtts' ? 'المحرك العربي XTTS — نطق عربي أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
       } else {
         if (!file) {
@@ -742,7 +717,7 @@ const InferTab: React.FC<{
         }, undefined, undefined, ctrl.signal);
         setAudioB64(res.audioBase64);
         if (res.transcript) onLog(`📝 النص المفرّغ (${res.detectedLanguage || ''}): ${res.transcript}`);
-        if (res.fallback) onLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر التثبيت أعلاه.`);
+        if (res.fallback) onLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر «تثبيت المحرك العربي» في لوحة التحكم أعلاه (بجانب زر مكتبات RVC).`);
         onLog(`✅ تم تحويل الصوت (${res.engineUsed === 'xtts-whisper' ? 'المحرك العربي — تفريغ ثم نطق أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
       }
     } catch (e: any) {
@@ -858,15 +833,9 @@ const InferTab: React.FC<{
             : 'Seed-VC: يحوّل نبرة صوتك مع الحفاظ على أدائك وانفعالك، لكن النطق العربي قد يبدو مكسّراً (أكثر ملاءمة للإنجليزية).'}
         </p>
         {engine === 'xtts' && (
-          <button
-            type="button"
-            onClick={handleInstallArabicEngine}
-            disabled={installingArabic}
-            className="flex items-center gap-2 bg-slate-700 hover:bg-slate-600 disabled:opacity-40 text-white px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer disabled:cursor-not-allowed mt-2"
-          >
-            {installingArabic && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            تثبيت المحرك العربي (مرة واحدة لكل جلسة Colab)
-          </button>
+          <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
+            💡 يُثبّت المحرك العربي من زر «تثبيت المحرك العربي» في لوحة التحكم أعلى الصفحة، بجانب زر «تثبيت مكتبات RVC على T4» — مرة واحدة لكل جلسة Colab.
+          </p>
         )}
       </div>
 

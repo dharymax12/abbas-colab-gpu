@@ -131,3 +131,20 @@ export async function setupVoiceEnvironment(runtimeName?: string): Promise<{ suc
   }
   return res.json();
 }
+
+/** Install the Arabic-clarity engine (XTTS-v2 + Whisper) once per Colab session. */
+export async function setupArabicEngine(runtimeName?: string): Promise<{ success: boolean; message: string; details?: any; errorTail?: string; stdout?: string; stderr?: string }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (runtimeName) headers['X-Colab-Runtime-Name'] = runtimeName;
+  const res = await fetch(`${API_BASE}/voice/setup-arabic`, {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: JSON.stringify({}),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || 'فشل تثبيت المحرك العربي');
+  }
+  return res.json();
+}

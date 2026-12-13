@@ -15,6 +15,7 @@ import {
   pollOperationOrRuntime,
   deleteRuntime,
   setupVoiceEnvironment,
+  setupArabicEngine,
 } from './api';
 import { Header } from './components/Header';
 import { StatusCards } from './components/StatusCards';
@@ -42,6 +43,7 @@ export const App: React.FC = () => {
   const [creationProgress, setCreationProgress] = useState<string | undefined>();
   const [isDeleting, setIsDeleting] = useState(false);
   const [isInstallingLibraries, setIsInstallingLibraries] = useState(false);
+  const [isInstallingArabic, setIsInstallingArabic] = useState(false);
 
   const appendLog = (msg: string) => {
     const timestamp = new Date().toLocaleTimeString('ar-EG');
@@ -242,15 +244,43 @@ export const App: React.FC = () => {
     try {
       setIsInstallingLibraries(true);
       setError(null);
-      appendLog('? ???? ????? ?????? RVC ?Seed-VC ??? ???? T4 GPU...');
+      appendLog('📥 جاري تثبيت مكتبات RVC وSeed-VC على T4 GPU...');
       const result = await setupVoiceEnvironment(activeRuntime.name);
-      if (!result.success) throw new Error(result.stderr || result.message || '??? ????? ?????? RVC');
-      appendLog('? ?? ????? ?????? RVC ?Seed-VC ????? ??? T4 GPU.');
+      if (!result.success) throw new Error(result.stderr || result.message || 'فشل تثبيت مكتبات RVC');
+      appendLog('✅ تم تثبيت مكتبات RVC وSeed-VC على T4 GPU.');
     } catch (e: any) {
       setError(e.message);
-      appendLog(`? ??? ????? ?????? RVC: ${e.message}`);
+      appendLog(`❌ فشل تثبيت مكتبات RVC: ${e.message}`);
     } finally {
       setIsInstallingLibraries(false);
+    }
+  };
+
+  // Handle installing the Arabic-clarity engine (XTTS + Whisper) — lives next
+  // to the RVC libraries button in GpuControl so every library installs from
+  // the same place, once per Colab session.
+  const handleInstallArabicEngine = async () => {
+    if (!activeRuntime?.name || isInstallingArabic) return;
+    try {
+      setIsInstallingArabic(true);
+      setError(null);
+      appendLog('📥 جاري تثبيت المحرك العربي (XTTS + Whisper) على T4… أول تثبيت قد يستغرق عدة دقائق (تنزيل النماذج)');
+      const res = await setupArabicEngine(activeRuntime.name);
+      if (res.success) {
+        appendLog('✅ المحرك العربي جاهز للاستخدام');
+      } else {
+        const tail = [
+          res.errorTail,
+          res.stderr,
+          ...(Array.isArray(res.details?.errors) ? res.details.errors : []),
+        ].filter(Boolean).join('\n').trim().slice(-900);
+        appendLog(`⚠️ فشل تثبيت المحرك العربي — سيستمر Seed-VC كاحتياطي${tail ? `\nسبب الفشل: ${tail}` : ''}`);
+      }
+    } catch (e: any) {
+      setError(e.message);
+      appendLog(`❌ فشل تثبيت المحرك العربي: ${e.message}`);
+    } finally {
+      setIsInstallingArabic(false);
     }
   };
 
@@ -311,6 +341,8 @@ export const App: React.FC = () => {
           onOpenSetup={() => window.dispatchEvent(new CustomEvent("abbas-open-setup-wizard"))}
           onInstallLibraries={handleInstallLibraries}
           isInstallingLibraries={isInstallingLibraries}
+          onInstallArabicEngine={handleInstallArabicEngine}
+          isInstallingArabicEngine={isInstallingArabic}
           creationProgress={creationProgress}
         />
 

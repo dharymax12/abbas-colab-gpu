@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, RefreshCw, Trash2, AlertTriangle, Loader2, Rocket, WandSparkles, Settings, Lock } from 'lucide-react';
+import { Play, RefreshCw, Trash2, AlertTriangle, Loader2, Rocket, WandSparkles, Settings, Lock, Languages } from 'lucide-react';
 
 interface GpuControlProps {
   authenticated: boolean;
@@ -15,6 +15,8 @@ interface GpuControlProps {
   onOpenSetup: () => void;
   onInstallLibraries: () => void;
   isInstallingLibraries: boolean;
+  onInstallArabicEngine?: () => void;
+  isInstallingArabicEngine?: boolean;
   creationProgress?: string;
 }
 
@@ -32,6 +34,8 @@ export const GpuControl: React.FC<GpuControlProps> = ({
   onOpenSetup,
   onInstallLibraries,
   isInstallingLibraries,
+  onInstallArabicEngine,
+  isInstallingArabicEngine,
   creationProgress,
 }) => {
   return (
@@ -92,14 +96,30 @@ export const GpuControl: React.FC<GpuControlProps> = ({
           <span>تخصيص بيئة T4 جديدة</span>
         </button>
 
+        {/* Installing libraries runs INSIDE the active runtime, so this one
+            must be enabled exactly when a runtime is active (the opposite of
+            the read-only environment actions above). It was previously
+            disabled while a runtime was active, making it impossible to use. */}
         <button
           onClick={onInstallLibraries}
-          disabled={!authenticated || Boolean(activeRuntime) || isInstallingLibraries}
+          disabled={!authenticated || !hasColabScope || !activeRuntime || isInstallingLibraries}
           className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium px-4 py-2.5 rounded-xl text-sm transition-all border border-slate-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-          title={activeRuntime ? 'المكتبات محمية للقراءة فقط أثناء تشغيل البيئة' : 'تثبيت مكتبات RVC على T4'}
+          title={activeRuntime ? 'تثبيت مكتبات RVC وSeed-VC على T4 (مرة واحدة لكل بيئة)' : 'خصّص بيئة T4 أولاً — التثبيت يتم داخل البيئة النشطة'}
         >
-          {Boolean(activeRuntime) ? <Lock className="w-4 h-4" /> : isInstallingLibraries ? <Loader2 className="w-4 h-4 animate-spin" /> : <Settings className="w-4 h-4" />}
+          {isInstallingLibraries ? <Loader2 className="w-4 h-4 animate-spin" /> : !activeRuntime ? <Lock className="w-4 h-4" /> : <Settings className="w-4 h-4" />}
           <span>{isInstallingLibraries ? 'جاري تثبيت المكتبات…' : 'تثبيت مكتبات RVC على T4'}</span>
+        </button>
+
+        {/* Arabic engine (XTTS + Whisper) — installed from the same place as
+            the RVC libraries above, once per Colab session. */}
+        <button
+          onClick={onInstallArabicEngine}
+          disabled={!authenticated || !hasColabScope || !activeRuntime || isInstallingArabicEngine || !onInstallArabicEngine}
+          className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium px-4 py-2.5 rounded-xl text-sm transition-all border border-slate-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          title={activeRuntime ? 'تثبيت المحرك العربي (XTTS + Whisper) على T4 — مرة واحدة لكل جلسة Colab' : 'خصّص بيئة T4 أولاً — التثبيت يتم داخل البيئة النشطة'}
+        >
+          {isInstallingArabicEngine ? <Loader2 className="w-4 h-4 animate-spin" /> : !activeRuntime ? <Lock className="w-4 h-4" /> : <Languages className="w-4 h-4" />}
+          <span>{isInstallingArabicEngine ? 'جاري تثبيت المحرك العربي…' : 'تثبيت المحرك العربي (مرة واحدة لكل جلسة Colab)'}</span>
         </button>
 
         {/* Delete remains available to end the active runtime */}

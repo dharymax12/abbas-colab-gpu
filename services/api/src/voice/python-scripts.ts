@@ -799,6 +799,8 @@ else:
             return
 
         # Legacy fallback for older non-Seed-VC checkpoints
+        if not os.path.exists('/content/seed-vc/inference.py'):
+            print(json.dumps({"progress": "تنبيه: Seed-VC غير مثبّت في هذه البيئة (/content/seed-vc مفقود) — تم استخدام المسار الاحتياطي القديم (جودة أقل). شغّل «تثبيت مكتبات RVC على T4» أو ثبّت المحرك العربي للحصول على جودة أعلى.", "fallback": "legacy"}, ensure_ascii=False), flush=True)
         model = SimpleVoiceModel().to(device)
         model.load_state_dict(checkpoint['model_state'])
         model.eval()
@@ -848,7 +850,12 @@ else:
             proc1 = None
             try:
                 proc1 = subprocess.run(
-                    ['ffmpeg', '-nostdin', '-y', '-i', raw_in_wav, '-af', f'asetrate={sample_rate*ratio:.2f},aresample={sample_rate},atempo={tempo:.4f}', tmp_in_wav],
+                    # asetrate MUST use the input file's real rate (raw_sr=22050,
+                    # see the decode above), not the checkpoint rate (40000):
+                    # asetrate reinterprets samples at the given rate, so using
+                    # 40000 sped the audio up and pitched it up by 40000/22050
+                    # (~1.81x) -- converted files sounded fast and chipmunk-like.
+                    ['ffmpeg', '-nostdin', '-y', '-i', raw_in_wav, '-af', f'asetrate={raw_sr*ratio:.2f},aresample={sample_rate},atempo={tempo:.4f}', tmp_in_wav],
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120
                 )
@@ -964,6 +971,11 @@ export function buildXttsScript(
 ): string {
   return `
 import os, sys, json, base64, subprocess, re
+# XTTS-v2 is CPML-licensed: Coqui prompts "[y/n]" interactively on first load,
+# which crashes in a Jupyter kernel (StdinNotImplementedError) and silently
+# downgraded every Arabic generation to the low-quality legacy fallback.
+# This env var records agreement to the non-commercial CPML terms.
+os.environ.setdefault('COQUI_TTS_AGREE_CPX_LICENSE', '1')
 import torch
 import numpy as np
 import soundfile as sf
