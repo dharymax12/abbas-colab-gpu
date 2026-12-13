@@ -222,21 +222,50 @@ total_seconds = 0.0
 for idx, f in enumerate(files):
     try:
         tmp_wav = tmp_dir / f"conv_{idx}.wav"
-        # Trim leading/trailing silence + loudness-normalize so the reference
-        # slice (and any speaker profile) is clean speech, not gaps/noise.
-        af = ('silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.1,'
-              'areverse,'
-              'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.1,'
-              'areverse,'
-              'loudnorm=I=-16:TP=-1.5:LRA=11')
-        proc = subprocess.run(
-            ['ffmpeg', '-y', '-i', str(f), '-t', '900', '-vn', '-af', af, '-ac', '1', '-ar', str(${sampleRate}), str(tmp_wav)],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-        )
+        print(f"Processing {f.name}: {f.stat().st_size / 1024:.0f} KB ...", flush=True)
+        # Fast plain decode only. The previous silenceremove+areverse+loudnorm
+        # chain measured ~40x slower than decode locally (22s vs 0.5s for
+        # 15 min of audio) and, because areverse must buffer the whole input
+        # before emitting samples, the output-side '-t 900' cap could not
+        # stop it -- on a throttled Colab CPU it blew the 300s kernel timeout
+        # with only "Found 1 audio file(s)" in the log, leaving the kernel
+        # busy-queued. '-t' is now an INPUT option (stops decoding at 900s),
+        # '-nostdin'/DEVNULL prevents ffmpeg interactive-stdin stalls in
+        # Jupyter, and subprocess timeout stops one bad file eating the cell.
+        # Silence trim + loudness are done with numpy below (O(n), ms).
+        try:
+            proc = subprocess.run(
+                ['ffmpeg', '-nostdin', '-y', '-t', '900', '-i', str(f), '-vn', '-ac', '1', '-ar', str(${sampleRate}), str(tmp_wav)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=180
+            )
+        except subprocess.TimeoutExpired:
+            errors.append(f"{f.name}: ffmpeg timeout after 180s (file may be unusually long or corrupt)")
+            continue
         if proc.returncode != 0 or not tmp_wav.exists():
             errors.append(f"{f.name}: {proc.stderr[-300:]}")
             continue
         y, sr = sf.read(str(tmp_wav), dtype='float32')
+        if y.ndim > 1:
+            y = y.mean(axis=1)
+        # Trim leading/trailing silence: 50ms frame RMS, -45dB rel. peak frame.
+        frame = max(1, int(sr * 0.05))
+        n_frames = len(y) // frame
+        if n_frames >= 4:
+            frames_rms = np.sqrt(np.mean(y[:n_frames * frame].reshape(n_frames, frame) ** 2, axis=1))
+            peak_rms = float(frames_rms.max()) if len(frames_rms) else 0.0
+            if peak_rms > 1e-4:
+                speech_idx = np.where(frames_rms > peak_rms * 0.0056)[0]
+                if len(speech_idx):
+                    y = y[max(0, int(speech_idx[0]) * frame - frame):min(len(y), int((speech_idx[-1] + 1) * frame + frame))]
+        # Loudness-normalize cheaply: RMS -> ~0.1 with bounded gain, peak-limit.
+        if len(y):
+            rms_all = float(np.sqrt(np.mean(y ** 2)))
+            if rms_all > 1e-5:
+                y = (y * min(4.0, max(0.25, 0.1 / rms_all))).astype(np.float32)
+            peak_y = float(np.max(np.abs(y)))
+            if peak_y > 0.95:
+                y = (y * (0.95 / peak_y)).astype(np.float32)
         total_seconds += len(y) / sr
         print(f"Decoded {f.name}: {len(y)/sr:.1f}s", flush=True)
         slice_len = ${sampleRate} * 15
@@ -668,8 +697,9 @@ else:
     def _run_infer():
         raw_in_wav = '/content/rvc_tmp_infer/raw_mono.wav'
         proc0 = subprocess.run(
-            ['ffmpeg', '-y', '-i', input_file, '-t', '180', '-vn', '-ac', '1', '-ar', '22050', raw_in_wav],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+            ['ffmpeg', '-nostdin', '-y', '-t', '180', '-i', input_file, '-vn', '-ac', '1', '-ar', '22050', raw_in_wav],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120
         )
         if proc0.returncode != 0 or not os.path.exists(raw_in_wav):
             print(json.dumps({"error": f"ffmpeg decode failed: {proc0.stderr[-300:]}"}), flush=True)
@@ -708,11 +738,16 @@ else:
                       'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.08,'
                       'areverse,'
                       'loudnorm=I=-16:TP=-1.5:LRA=11')
-            proc_ref = subprocess.run(
-                ['ffmpeg', '-y', '-i', ref_path, '-t', '30', '-af', af_ref, '-ac', '1', '-ar', '22050', ref_clean],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-            )
-            if proc_ref.returncode == 0 and os.path.exists(ref_clean):
+            proc_ref = None
+            try:
+                proc_ref = subprocess.run(
+                    ['ffmpeg', '-nostdin', '-y', '-t', '30', '-i', ref_path, '-af', af_ref, '-ac', '1', '-ar', '22050', ref_clean],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90
+                )
+            except Exception:
+                proc_ref = None
+            if proc_ref is not None and proc_ref.returncode == 0 and os.path.exists(ref_clean):
                 try:
                     ref_info = sf.info(ref_clean)
                     if ref_info.frames / max(ref_info.samplerate, 1) >= 3.0:
@@ -810,11 +845,16 @@ else:
         if abs(total_pitch) >= 0.35:
             ratio = 2.0 ** (total_pitch / 12.0)
             tempo = max(0.5, min(2.0, 1.0 / ratio))
-            proc1 = subprocess.run(
-                ['ffmpeg', '-y', '-i', raw_in_wav, '-af', f'asetrate={sample_rate*ratio:.2f},aresample={sample_rate},atempo={tempo:.4f}', tmp_in_wav],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
-            )
-            if proc1.returncode == 0 and os.path.exists(tmp_in_wav):
+            proc1 = None
+            try:
+                proc1 = subprocess.run(
+                    ['ffmpeg', '-nostdin', '-y', '-i', raw_in_wav, '-af', f'asetrate={sample_rate*ratio:.2f},aresample={sample_rate},atempo={tempo:.4f}', tmp_in_wav],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=120
+                )
+            except Exception:
+                proc1 = None
+            if proc1 is not None and proc1.returncode == 0 and os.path.exists(tmp_in_wav):
                 y_np, _ = sf.read(tmp_in_wav, dtype='float32')
             else:
                 y_np = y_raw
@@ -953,11 +993,16 @@ else:
               'silenceremove=start_periods=1:start_threshold=-50dB:start_silence=0.08,'
               'areverse,'
               'loudnorm=I=-16:TP=-1.5:LRA=11')
-        proc_ref = subprocess.run(
-            ['ffmpeg', '-y', '-i', raw_ref, '-t', '30', '-af', af, '-ac', '1', '-ar', '22050', ref_path],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
-        if proc_ref.returncode != 0 or not os.path.exists(ref_path):
+        proc_ref = None
+        try:
+            proc_ref = subprocess.run(
+                ['ffmpeg', '-nostdin', '-y', '-t', '30', '-i', raw_ref, '-af', af, '-ac', '1', '-ar', '22050', ref_path],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90
+            )
+        except Exception:
+            proc_ref = None
+        if proc_ref is None or proc_ref.returncode != 0 or not os.path.exists(ref_path):
             ref_path = raw_ref
         ref_secs = 0.0
         try:

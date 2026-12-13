@@ -513,7 +513,11 @@ voiceRouter.post('/preprocess', ensureSession, async (req: Request, res: Respons
 
     const { executor, kernelId } = await getJupyterExecutor(req);
     const script = buildPreprocessScript(modelName, sampleRate);
-    const result = await executor.executeCode(kernelId, script, makeJobLogger(jobIdStr), 300000);
+    // 600s: plain ffmpeg decode is fast, this only guards against many/long
+    // files. The ffmpeg per-file timeout (180s) inside the script stays the
+    // primary guard so a single bad file reports an error instead of
+    // leaving the kernel busy-queued behind a hung cell.
+    const result = await executor.executeCode(kernelId, script, makeJobLogger(jobIdStr), 600000);
     jobLogAppend(jobIdStr, 'status', `انتهت المعالجة (الحالة: ${result.status})`);
     const parsed = extractJson(result.stdout);
     const ok = result.status === 'ok' && parsed?.status === 'preprocessed' && (parsed?.slices ?? 0) > 0;
@@ -528,7 +532,7 @@ voiceRouter.post('/preprocess', ensureSession, async (req: Request, res: Respons
       success: ok,
       details: parsed,
       stdout: result.stdout,
-      stderr: result.stderr || detailErr || (result.status === 'timeout' ? 'انتهت مهلة معالجة الصوت' : undefined),
+      stderr: result.stderr || detailErr || (result.status === 'timeout' ? 'انتهت مهلة معالجة الصوت (600 ثانية) — آخر مخرجات Colab في stdout أعلاه؛ إن علقت النواة أنهِ بيئة العمل وخصّص بيئة جديدة' : undefined),
     });
   } catch (err: any) {
     res.status(500).json({ error: 'PREPROCESS_FAILED', message: err.message });
