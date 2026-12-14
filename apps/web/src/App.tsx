@@ -39,6 +39,15 @@ export const App: React.FC = () => {
   // Loading states
   const [isLoadingAuth, setIsLoadingAuth] = useState(false);
   const [isCheckingSpecs, setIsCheckingSpecs] = useState(false);
+
+  useEffect(() => {
+    const onSpecsChecked = (e: Event) => {
+      const detail = (e as CustomEvent<ColabRuntimeSpecsResponse>).detail;
+      if (detail) setSpecsData(detail);
+    };
+    window.addEventListener('abbas-specs-checked', onSpecsChecked);
+    return () => window.removeEventListener('abbas-specs-checked', onSpecsChecked);
+  }, []);
   const [isCreating, setIsCreating] = useState(false);
   const [creationProgress, setCreationProgress] = useState<string | undefined>();
   const [isDeleting, setIsDeleting] = useState(false);

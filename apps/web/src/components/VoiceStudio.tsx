@@ -571,9 +571,28 @@ const InferTab: React.FC<{
   const recordChunksRef = useRef<Blob[]>([]);
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const [ttsText, setTtsText] = useState(
-    'مرحباً بكم في تجربة محاكاة الصوت بالذكاء الاصطناعي على معالج T4، هذا نص تلقائي لاختبار وضوح ونبرة الصوت المحوّل.'
-  );
+const TTS_SUGGESTED_DUAS = [
+  {
+    title: 'دعاء سعة الرزق والبركة فيه',
+    text: 'اللهم يا واسع الفضل، يا كريم العطاء، ارزقنا رزقاً حلالاً طيباً مباركاً فيه، وافتح لنا أبواب رزقك من حيث لا نحتسب، اللهم أغننا بفضلك عمّن سواك، وبارك لنا في أموالنا وأعمالنا وأعمارنا، وأبعد عنا الفقر والحاجة وضيق الحال، واجعل لنا في كل خطوة توفيقاً، وفي كل أمر تيسيراً، وفي كل دعاء إجابة، وارزقنا رزقاً لا يشقينا، ونعمةً لا تزول، وخيراً لا ينقطع.',
+  },
+  {
+    title: 'دعاء التوفيق والنجاح في الحياة',
+    text: 'اللهم إنا نسألك توفيقاً يرافق خطواتنا، وتيسيراً يفتح لنا أبواب الخير، اللهم بارك لنا في سعينا، ووفقنا في أعمالنا، وسدّد قراراتنا، وأنر بصائرنا، واهدنا إلى الطريق الصحيح، اللهم لا تجعل لنا أمراً عسيراً إلا يسّرته، ولا حلماً بعيداً إلا قرّبته إن كان فيه خير لنا، ولا باباً للخير إلا فتحته، وارزقنا النجاح الذي يرضيك، والفرح الذي يجبر قلوبنا، والطمأنينة التي تجعلنا نحمدك في كل أحوالنا.',
+  },
+  {
+    title: 'دعاء صلاح الدنيا والآخرة وحسن الخاتمة',
+    text: 'اللهم أصلح لنا ديننا الذي هو عصمة أمرنا، وأصلح لنا دنيانا التي فيها معاشنا، وأصلح لنا آخرتنا التي إليها معادنا، اللهم ارزقنا خير الدنيا والآخرة، واجعلنا من عبادك الصالحين، واغفر لنا ولوالدينا ولمن نحب، وارزقنا قلوباً مطمئنة، وأعمالاً متقبلة، وأرزاقاً واسعة، وأياماً مليئة بفضلك ورحمتك، اللهم لا تجعل الدنيا أكبر همنا، ولا مبلغ علمنا، وارزقنا حسن الخاتمة، واجعل آخر كلامنا من الدنيا شهادة أن لا إله إلا الله وأن محمداً رسول الله، واجمعنا ومن نحب في جنات النعيم بغير حساب ولا سابق عذاب.',
+  },
+];
+
+  const [duaIdx, setDuaIdx] = useState(0);
+  const [ttsText, setTtsText] = useState(TTS_SUGGESTED_DUAS[0].text);
+  const cycleTtsDua = () => {
+    const nextIdx = (duaIdx + 1) % TTS_SUGGESTED_DUAS.length;
+    setDuaIdx(nextIdx);
+    setTtsText(TTS_SUGGESTED_DUAS[nextIdx].text);
+  };
   const [ttsVoice, setTtsVoice] = useState('ar-SA-HamedNeural');
   // 'xtts' = Arabic-clarity engine (Whisper/XTTS, native Arabic pronunciation)
   // 'seedvc' = legacy voice conversion (preserves source performance)
@@ -953,9 +972,20 @@ const InferTab: React.FC<{
             )}
           </div>
           <div>
-            <label className="block text-xs text-slate-400 mb-1">النص المطلوب تحويله إلى صوت</label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label className="block text-xs text-slate-400">
+                النص المطلوب تحويله إلى صوت ({TTS_SUGGESTED_DUAS[duaIdx].title})
+              </label>
+              <button
+                type="button"
+                onClick={cycleTtsDua}
+                className="text-xs text-indigo-300 hover:text-white bg-indigo-500/10 border border-indigo-500/30 px-3 py-1 rounded-lg cursor-pointer transition-all"
+              >
+                تغيير الدعاء ({duaIdx + 1}/{TTS_SUGGESTED_DUAS.length})
+              </button>
+            </div>
             <textarea
-              rows={4}
+              rows={5}
               value={ttsText}
               onChange={e => setTtsText(e.target.value)}
               placeholder="اكتب النص هنا ليتم نطقه وتحويله بصوت النموذج المدرّب..."

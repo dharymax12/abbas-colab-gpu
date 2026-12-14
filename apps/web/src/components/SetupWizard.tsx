@@ -75,6 +75,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       setStep('فحص أهلية بطاقة NVIDIA T4');
       onLog('بدء الإعداد التلقائي: فحص أهلية NVIDIA T4 عبر runtimespecs...');
       const specs = await fetchSpecs();
+      window.dispatchEvent(new CustomEvent('abbas-specs-checked', { detail: specs }));
       if (!specs.t4Eligible) throw new Error('بطاقة NVIDIA T4 غير مؤهلة حالياً أو غير متاحة في حساب Colab الخاص بك.');
       setProgress(24);
       setStep('تم التحقق من أهلية T4');
