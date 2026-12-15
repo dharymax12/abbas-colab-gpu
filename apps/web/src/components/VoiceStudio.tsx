@@ -1013,16 +1013,8 @@ const TTS_SUGGESTED_DUAS = [
               </span>
             </div>
 
-            <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3 max-h-64 overflow-y-auto space-y-1.5 text-xs text-slate-200 font-mono leading-relaxed">
-              {modalLogs.length === 0 ? (
-                <p className="text-slate-400">جاري إرسال الطلب إلى بيئة Colab…</p>
-              ) : (
-                modalLogs.map((entry, idx) => (
-                  <div key={idx} className="whitespace-pre-wrap break-words border-b border-slate-800/60 last:border-b-0 pb-1 last:pb-0">
-                    {entry}
-                  </div>
-                ))
-              )}
+            <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-4 text-sm text-slate-100 leading-relaxed text-center break-words">
+              {modalLogs.length === 0 ? 'جاري إرسال الطلب إلى بيئة Colab…' : modalLogs[modalLogs.length - 1]}
             </div>
 
             <div className="flex justify-end">
