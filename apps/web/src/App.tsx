@@ -20,7 +20,6 @@ import {
 import { Header } from './components/Header';
 import { StatusCards } from './components/StatusCards';
 import { GpuControl } from './components/GpuControl';
-import { SpecsViewer } from './components/SpecsViewer';
 import { ExecutionConsole } from './components/ExecutionConsole';
 import { VoiceStudio } from './components/VoiceStudio';
 
@@ -369,9 +368,6 @@ export const App: React.FC = () => {
 
           <ExecutionConsole logs={logs} gpuResult={gpuResult} error={error} />
         </section>
-
-        {/* Official Specs Table */}
-        <SpecsViewer specsData={specsData} />
 
         {/* App Purpose & Compliance Overview (visible to users & Google reviewers) */}
         <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
