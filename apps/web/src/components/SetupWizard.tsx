@@ -5,6 +5,7 @@ import {
   createRuntime,
   pollOperationOrRuntime,
   setupVoiceEnvironment,
+  setupArabicEngine,
   testGpu,
 } from '../api';
 
@@ -130,7 +131,21 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       if (!setup.success) throw new Error(setup.stderr || setup.message || 'فشل تثبيت مكتبات بيئة الأصوات');
       onLog('تم تثبيت مكتبات Seed-VC ومكتبات الصوت بنجاح.');
 
-      setProgress(88);
+      setProgress(82);
+      setStep('تثبيت المحرك العربي (XTTS + Whisper)');
+      onLog('جاري تثبيت المحرك العربي (مرة واحدة لكل جلسة Colab)...');
+      const arabicSetup = await setupArabicEngine(runtime.name);
+      if (!arabicSetup.success) {
+        const tail = [
+          arabicSetup.errorTail,
+          arabicSetup.stderr,
+          ...(Array.isArray(arabicSetup.details?.errors) ? arabicSetup.details.errors : []),
+        ].filter(Boolean).join('\n').trim().slice(-600);
+        throw new Error(tail || 'فشل تثبيت المحرك العربي');
+      }
+      onLog('تم تثبيت المحرك العربي بنجاح.');
+
+      setProgress(92);
       setStep('التحقق النهائي من بطاقة GPU');
       onLog('جاري التحقق النهائي من NVIDIA T4 داخل بيئة Colab...');
       const gpu = await testGpu(runtime.name);
