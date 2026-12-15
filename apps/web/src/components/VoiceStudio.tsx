@@ -603,6 +603,11 @@ const TTS_SUGGESTED_DUAS = [
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
 
   const [loading, setLoading] = useState(false);
+  const [modalLogs, setModalLogs] = useState<string[]>([]);
+  const pushLog = (msg: string) => {
+    onLog(msg);
+    setModalLogs(prev => [...prev, msg]);
+  };
   const [audioB64, setAudioB64] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -694,10 +699,10 @@ const TTS_SUGGESTED_DUAS = [
           if (txt.startsWith('{')) {
             try {
               const j = JSON.parse(txt);
-              if (j.progress) onLog(`⚙️ ${j.progress}`);
+              if (j.progress) pushLog(`⚙️ ${j.progress}`);
             } catch {}
           } else if (e.type === 'stdout' || e.type === 'stderr' || e.type === 'error') {
-            onLog(`⚙️ ${txt.slice(0, 300)}`);
+            pushLog(`⚙️ ${txt.slice(0, 300)}`);
           }
         }
       } catch {}
@@ -710,7 +715,7 @@ const TTS_SUGGESTED_DUAS = [
           return setError('اكتب النص المراد تحويله إلى صوت');
         }
         const lang = ttsVoice.startsWith('en-') ? 'en' : 'ar';
-        onLog(`📝 توليد الصوت من النص ثم تحويله بصوت نموذج "${selectedModel}" على T4 GPU…`);
+        pushLog(`📝 توليد الصوت من النص ثم تحويله بصوت نموذج "${selectedModel}" على T4 GPU…`);
         const res = await apiPost('/voice/tts-infer', {
           modelName: selectedModel,
           text: ttsText.trim(),
@@ -721,31 +726,31 @@ const TTS_SUGGESTED_DUAS = [
           jobId,
         }, undefined, undefined, ctrl.signal);
         setAudioB64(res.audioBase64);
-        if (res.fallback) onLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر «تثبيت المحرك العربي» في لوحة التحكم أعلاه (بجانب زر مكتبات RVC).`);
-        onLog(`✅ تم إنشاء الصوت من النص وتحويله (${res.engineUsed === 'xtts' ? 'المحرك العربي XTTS — نطق عربي أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
+        if (res.fallback) pushLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر «تثبيت المحرك العربي» في لوحة التحكم أعلاه (بجانب زر مكتبات RVC).`);
+        pushLog(`✅ تم إنشاء الصوت من النص وتحويله (${res.engineUsed === 'xtts' ? 'المحرك العربي XTTS — نطق عربي أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
       } else {
         if (!file) {
           setLoading(false);
           return setError(inputMode === 'mic' ? 'سجّل صوتك من المايكروفون أولاً' : 'اختر ملف صوت مصدر');
         }
-        onLog(`🎤 تحويل الصوت بنموذج "${selectedModel}" على T4 GPU…`);
+        pushLog(`🎤 تحويل الصوت بنموذج "${selectedModel}" على T4 GPU…`);
         const b64 = await fileToBase64(file);
         const res = await apiPost('/voice/infer', {
           modelName: selectedModel, inputBase64: b64,
           inputFilename: file.name, pitch, engine, jobId,
         }, undefined, undefined, ctrl.signal);
         setAudioB64(res.audioBase64);
-        if (res.transcript) onLog(`📝 النص المفرّغ (${res.detectedLanguage || ''}): ${res.transcript}`);
-        if (res.fallback) onLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر «تثبيت المحرك العربي» في لوحة التحكم أعلاه (بجانب زر مكتبات RVC).`);
-        onLog(`✅ تم تحويل الصوت (${res.engineUsed === 'xtts-whisper' ? 'المحرك العربي — تفريغ ثم نطق أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
+        if (res.transcript) pushLog(`📝 النص المفرّغ (${res.detectedLanguage || ''}): ${res.transcript}`);
+        if (res.fallback) pushLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر «تثبيت المحرك العربي» في لوحة التحكم أعلاه (بجانب زر مكتبات RVC).`);
+        pushLog(`✅ تم تحويل الصوت (${res.engineUsed === 'xtts-whisper' ? 'المحرك العربي — تفريغ ثم نطق أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
       }
     } catch (e: any) {
       if (e?.name === 'AbortError') {
         setError('أُلغي انتظار التحويل — قد يستمر التنفيذ في بيئة Colab حتى نهايته في الخلفية، وستحتاج إعادة المحاولة لاحقاً');
-        onLog('🛑 أُلغي انتظار التحويل من قبلك (قد يكمل العمل في Colab دون عرض نتيجته هنا)');
+        pushLog('🛑 أُلغي انتظار التحويل من قبلك (قد يكمل العمل في Colab دون عرض نتيجته هنا)');
       } else {
         setError(e.message);
-        onLog(`❌ ${e.message}`);
+        pushLog(`❌ ${e.message}`);
       }
     } finally {
       setLoading(false);
@@ -995,6 +1000,44 @@ const TTS_SUGGESTED_DUAS = [
         </div>
       )}
 
+      {loading && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="w-full max-w-lg bg-slate-900 border border-slate-700 rounded-2xl p-5 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-white font-semibold text-sm">
+                <Loader2 className="w-5 h-5 text-indigo-400 animate-spin shrink-0" />
+                <span>جاري تحويل الصوت على T4 GPU…</span>
+              </div>
+              <span className="text-xs text-slate-400 bg-slate-800 px-2.5 py-1 rounded-lg">
+                {elapsedSec} ثانية
+              </span>
+            </div>
+
+            <div className="bg-slate-950/80 border border-slate-800 rounded-xl p-3 max-h-64 overflow-y-auto space-y-1.5 text-xs text-slate-200 font-mono leading-relaxed">
+              {modalLogs.length === 0 ? (
+                <p className="text-slate-400">جاري إرسال الطلب إلى بيئة Colab…</p>
+              ) : (
+                modalLogs.map((entry, idx) => (
+                  <div key={idx} className="whitespace-pre-wrap break-words border-b border-slate-800/60 last:border-b-0 pb-1 last:pb-0">
+                    {entry}
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => abortRef.current?.abort()}
+                className="text-xs text-rose-300 hover:text-white bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 px-3 py-1.5 rounded-lg cursor-pointer transition-all"
+              >
+                إلغاء الانتظار
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {audioB64 && (
         <div className="bg-slate-800 border border-emerald-500/20 rounded-xl p-4 space-y-3">
           <p className="text-emerald-400 text-sm font-medium flex items-center gap-2">
@@ -1160,7 +1203,8 @@ const DriveTab: React.FC<{ onLog: (m: string) => void; onModelsChanged: () => Pr
   const fileRef = useRef<HTMLInputElement>(null);
 
   const loadFiles = async () => {
-    setLoading(true); setError(null);
+    setLoading(true);
+    setError(null);
     try {
       const res = await apiGet('/drive/files');
       setFolder(res.folder);
