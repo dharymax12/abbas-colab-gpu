@@ -80,6 +80,9 @@ export const App: React.FC = () => {
 
       if (status.authenticated) {
         appendLog(`تم التحقق من الحساب: ${status.user?.email || 'مجهول'}`);
+        if (status.hasColabScope) {
+          fetchSpecs().then(setSpecsData).catch(() => {});
+        }
         // Fetch colab status
         try {
           const cStatus = await fetchColabStatus();
@@ -268,6 +271,7 @@ export const App: React.FC = () => {
       appendLog('📥 جاري تثبيت مكتبات RVC وSeed-VC على T4 GPU...');
       const result = await setupVoiceEnvironment(activeRuntime.name);
       if (!result.success) throw new Error(result.stderr || result.message || 'فشل تثبيت مكتبات RVC');
+      setLibrariesInstalled(true);
       appendLog('✅ تم تثبيت مكتبات RVC وSeed-VC على T4 GPU.');
     } catch (e: any) {
       setError(e.message);
