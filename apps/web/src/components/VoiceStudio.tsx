@@ -1502,7 +1502,7 @@ export const VoiceStudio: React.FC<VoiceStudioProps> = ({ authenticated, hasRunt
           <div className="bg-slate-950 font-mono text-xs h-36 overflow-y-auto p-3 space-y-0.5" dir="ltr">
             {consoleLogs.length === 0
               ? <span className="text-slate-600">// سجل Voice Studio فارغ</span>
-              : consoleLogs.map((l, i) => (
+              : [...consoleLogs].reverse().map((l, i) => (
                 <div key={i} className={`${l.includes('❌') ? 'text-rose-400' : l.includes('✅') ? 'text-emerald-400' : 'text-slate-300'}`}>
                   {l}
                 </div>
