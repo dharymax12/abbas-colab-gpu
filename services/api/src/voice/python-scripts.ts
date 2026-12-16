@@ -1050,6 +1050,8 @@ else:
             if not chunks and text.strip():
                 chunks = [text.strip()]
 
+            import os
+            os.environ["COQUI_TOS_AGREED"] = "1"
             from TTS.api import TTS
             tts = TTS(model_name='tts_models/multilingual/multi-dataset/xtts_v2')
             try:
