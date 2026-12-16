@@ -1,6 +1,6 @@
 import React from 'react';
 import { ColabRuntime } from '@abbas-colab-gpu/shared';
-import { Shield, Cpu, Activity, Server, CheckCircle2, XCircle } from 'lucide-react';
+import { Shield, Cpu, Activity, Server, CheckCircle2, XCircle, Package, Languages } from 'lucide-react';
 
 interface StatusCardsProps {
   authenticated: boolean;
@@ -8,6 +8,8 @@ interface StatusCardsProps {
   t4Eligible: boolean;
   activeRuntime: ColabRuntime | null;
   runtimesCount: number;
+  librariesInstalled: boolean;
+  arabicEngineInstalled: boolean;
 }
 
 export const StatusCards: React.FC<StatusCardsProps> = ({
@@ -16,9 +18,11 @@ export const StatusCards: React.FC<StatusCardsProps> = ({
   t4Eligible,
   activeRuntime,
   runtimesCount,
+  librariesInstalled,
+  arabicEngineInstalled,
 }) => {
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
+    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
       {/* Card 1: Google Connection */}
       <div className={`${authenticated ? 'glass-card-emerald' : 'glass-card'} rounded-2xl p-4 md:p-5`}>
         <div className="flex items-center justify-between mb-3">
@@ -104,6 +108,54 @@ export const StatusCards: React.FC<StatusCardsProps> = ({
         </div>
         <div className="text-xs text-slate-400">
           المطابقة لسياسة Colab لحساب المطور
+        </div>
+      </div>
+
+      {/* Card 5: RVC / Voice Libraries */}
+      <div className={`${librariesInstalled ? 'glass-card-emerald' : 'glass-card'} rounded-2xl p-4 md:p-5`}>
+        <div className="flex items-center justify-between mb-3">
+          <span className="text-xs font-medium text-slate-400">مكتبات RVC والصوت</span>
+          <div className={`p-2 rounded-xl ${librariesInstalled ? 'bg-emerald-500/10 text-emerald-400' : 'bg-slate-800 text-slate-400'}`}>
+            <Package className="w-5 h-5" />
+          </div>
+        </div>
+        <div className="text-lg font-bold text-white mb-1">
+          {librariesInstalled ? (
+            <span className="text-emerald-400 flex items-center gap-1.5">
+              <CheckCircle2 className="w-5 h-5 shrink-0" /> مثبتة
+            </span>
+          ) : (
+            <span className="text-slate-400 flex items-center gap-1.5">
+              <XCircle className="w-5 h-5 text-amber-400 shrink-0" /> غير مثبتة
+            </span>
+          )}
+        </div>
+        <div className="text-xs text-slate-400">
+          Seed-VC &amp; RVC
+        </div>
+      </div>
+
+      {/* Card 6: Arabic Engine */}
+      <div className={`${arabicEngineInstalled ? 'glass-card-emerald' : 'glass-card'} rounded-2xl p-4 md:p-5`}>
+        <div className="flex items-center justify-between mb-3">
+          <span className="text-xs font-medium text-slate-400">المحرك العربي</span>
+          <div className={`p-2 rounded-xl ${arabicEngineInstalled ? 'bg-emerald-500/10 text-emerald-400' : 'bg-slate-800 text-slate-400'}`}>
+            <Languages className="w-5 h-5" />
+          </div>
+        </div>
+        <div className="text-lg font-bold text-white mb-1">
+          {arabicEngineInstalled ? (
+            <span className="text-emerald-400 flex items-center gap-1.5">
+              <CheckCircle2 className="w-5 h-5 shrink-0" /> مثبت
+            </span>
+          ) : (
+            <span className="text-slate-400 flex items-center gap-1.5">
+              <XCircle className="w-5 h-5 text-amber-400 shrink-0" /> غير مثبت
+            </span>
+          )}
+        </div>
+        <div className="text-xs text-slate-400">
+          XTTS + Whisper
         </div>
       </div>
     </div>

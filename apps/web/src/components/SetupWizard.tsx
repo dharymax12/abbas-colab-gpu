@@ -129,6 +129,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
       onLog('جاري تثبيت Seed-VC وtorchaudio وedge-tts والمكتبات المطلوبة...');
       const setup = await setupVoiceEnvironment(runtime.name);
       if (!setup.success) throw new Error(setup.stderr || setup.message || 'فشل تثبيت مكتبات بيئة الأصوات');
+      window.dispatchEvent(new Event('abbas-libraries-installed'));
       onLog('تم تثبيت مكتبات Seed-VC ومكتبات الصوت بنجاح.');
 
       setProgress(82);
@@ -143,6 +144,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
         ].filter(Boolean).join('\n').trim().slice(-600);
         throw new Error(tail || 'فشل تثبيت المحرك العربي');
       }
+      window.dispatchEvent(new Event('abbas-arabic-engine-installed'));
       onLog('تم تثبيت المحرك العربي بنجاح.');
 
       setProgress(92);
@@ -215,7 +217,7 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
             <div className="setup-modal-icon setup-success-icon"><CheckCircle2 className="w-8 h-8" /></div>
             <h2>تم تجهيز بيئة العمل بنجاح</h2>
             <p>أصبحت بيئة NVIDIA T4 والمكتبات جاهزة. يمكنك الآن البدء بالتدريب أو محاكاة الأصوات.</p>
-            <button className="setup-primary setup-success-button" onClick={() => window.location.reload()}>بدء الاستخدام</button>
+            <button className="setup-primary setup-success-button" onClick={() => setSuccessOpen(false)}>بدء الاستخدام</button>
           </div>
         </div>
       )}

@@ -52,6 +52,19 @@ export const App: React.FC = () => {
   const [isDeleting, setIsDeleting] = useState(false);
   const [isInstallingLibraries, setIsInstallingLibraries] = useState(false);
   const [isInstallingArabic, setIsInstallingArabic] = useState(false);
+  const [librariesInstalled, setLibrariesInstalled] = useState(false);
+  const [arabicEngineInstalled, setArabicEngineInstalled] = useState(false);
+
+  useEffect(() => {
+    const onLibs = () => setLibrariesInstalled(true);
+    const onArabic = () => setArabicEngineInstalled(true);
+    window.addEventListener('abbas-libraries-installed', onLibs);
+    window.addEventListener('abbas-arabic-engine-installed', onArabic);
+    return () => {
+      window.removeEventListener('abbas-libraries-installed', onLibs);
+      window.removeEventListener('abbas-arabic-engine-installed', onArabic);
+    };
+  }, []);
 
   const appendLog = (msg: string) => {
     const timestamp = new Date().toLocaleTimeString('ar-EG');
@@ -275,6 +288,7 @@ export const App: React.FC = () => {
       appendLog('📥 جاري تثبيت المحرك العربي (XTTS + Whisper) على T4… أول تثبيت قد يستغرق عدة دقائق (تنزيل النماذج)');
       const res = await setupArabicEngine(activeRuntime.name);
       if (res.success) {
+        setArabicEngineInstalled(true);
         appendLog('✅ المحرك العربي جاهز للاستخدام');
       } else {
         const tail = [
@@ -352,6 +366,8 @@ export const App: React.FC = () => {
           t4Eligible={specsData?.t4Eligible ?? false}
           activeRuntime={activeRuntime}
           runtimesCount={runtimesCount}
+          librariesInstalled={librariesInstalled}
+          arabicEngineInstalled={arabicEngineInstalled}
         />
 
         {/* GPU Controls */}
