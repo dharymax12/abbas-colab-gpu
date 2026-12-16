@@ -313,6 +313,26 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-slate-950 flex flex-col text-slate-100">
+      {isLoadingAuth && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex flex-col items-center justify-center p-6 gap-5"
+          role="status"
+          aria-live="polite"
+        >
+          <img
+            src="/logo.png"
+            alt="Abbas Colab GPU"
+            className="w-20 h-20 rounded-2xl object-contain drop-shadow-[0_8px_24px_rgba(34,211,238,0.28)] animate-pulse"
+          />
+          <div className="w-full max-w-xs space-y-2 text-center">
+            <p className="text-sm font-medium text-slate-200">جاري التحميل وتجهيز الاتصال بالسيرفر…</p>
+            <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden border border-slate-700/60">
+              <div className="h-full w-1/2 bg-gradient-to-r from-cyan-400 via-indigo-500 to-emerald-400 rounded-full animate-pulse" />
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Header */}
       <Header
         user={authStatus.user}
