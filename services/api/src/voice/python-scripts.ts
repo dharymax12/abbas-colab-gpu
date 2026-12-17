@@ -1104,18 +1104,56 @@ from pathlib import Path
 
 repo_dir = Path('/content/fish-speech')
 ckpt_dir = repo_dir / 'checkpoints' / 'fish-speech-1.5'
+errors = []
 
 try:
     if not repo_dir.exists():
         print(json.dumps({"progress": "استنساخ مستودع Fish Speech..."}, ensure_ascii=False), flush=True)
-        subprocess.run(['git', 'clone', '--depth', '1', 'https://github.com/fishaudio/fish-speech.git', str(repo_dir)], check=True)
+        r = subprocess.run(['git', 'clone', '--depth', '1', 'https://github.com/fishaudio/fish-speech.git', str(repo_dir)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f"git clone failed: {(r.stderr or r.stdout)[-800:]}")
 
-    try:
-        import fish_speech  # noqa: F401
-    except Exception:
+    if str(repo_dir) not in sys.path:
+        sys.path.insert(0, str(repo_dir))
+
+    def can_import_fish():
+        try:
+            import fish_speech  # noqa: F401
+            import einx  # noqa: F401
+            import hydra  # noqa: F401
+            import ormsgpack  # noqa: F401
+            import zstandard  # noqa: F401
+            return True
+        except Exception:
+            return False
+
+    if not can_import_fish():
         print(json.dumps({"progress": "تثبيت اعتماديات Fish Speech 1.5..."}, ensure_ascii=False), flush=True)
-        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-e', str(repo_dir)], check=True)
-        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'huggingface_hub'], check=True)
+        r1 = subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-e', str(repo_dir)],
+                            capture_output=True, text=True)
+        if r1.returncode != 0:
+            errors.append(f"editable install: {((r1.stderr or '') + (r1.stdout or ''))[-600:]}")
+            # Colab Python 3.12/3.13 fallback: install package with --no-deps and --ignore-requires-python,
+            # then install runtime dependencies without touching preinstalled CUDA torch/torchaudio.
+            subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--ignore-requires-python', '--no-deps', '-e', str(repo_dir)],
+                           capture_output=True, text=True)
+            runtime_deps = [
+                'einx>=0.2.2', 'hydra-core>=1.3.2', 'loralib>=0.1.2', 'natsort>=8.4.0',
+                'ormsgpack>=1.5.0', 'silero-vad>=5.1', 'vector-quantize-pytorch>=1.14.24',
+                'zstandard>=0.22.0', 'loguru>=0.7.2', 'tiktoken>=0.7.0', 'transformers>=4.45.0',
+                'accelerate>=0.34.0', 'einops>=0.8.0', 'huggingface_hub>=0.25.0',
+                'soundfile>=0.12.1', 'safetensors>=0.4.5', 'rich>=13.7.0', 'kui>=1.6.0',
+            ]
+            r2 = subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '--ignore-requires-python'] + runtime_deps,
+                                capture_output=True, text=True)
+            if r2.returncode != 0:
+                errors.append(f"runtime deps: {((r2.stderr or '') + (r2.stdout or ''))[-800:]}")
+
+    if not can_import_fish():
+        raise RuntimeError("تعذر استيراد fish_speech والاعتماديات: " + " | ".join(errors))
+
+    subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'huggingface_hub'], capture_output=True, text=True)
 
     if not ckpt_dir.exists() or not any(ckpt_dir.iterdir()):
         print(json.dumps({"progress": "تحميل أوزان fishaudio/fish-speech-1.5 (مرة واحدة لكل جلسة)..."}, ensure_ascii=False), flush=True)
