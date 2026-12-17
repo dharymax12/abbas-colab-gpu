@@ -124,3 +124,13 @@ apps/web/src/
 │   └── VoiceStudio.tsx  # شاشة محاكاة الأصوات الجديدة
 └── App.tsx              # إضافة تبويب Voice Studio
 ```
+
+
+---
+
+## محرك Fish Speech 1.5 (`fishaudio/fish-speech-1.5`)
+
+تمت إضافة **Fish Speech 1.5** كمحرك ثالث ومستقل بجانب `XTTS-v2` و `Seed-VC`:
+- **التوافق مع العتاد:** يعمل بنموذج `fishaudio/fish-speech-1.5` مع خيار `--half` (FP16) ليتناسب تماماً مع ذاكرة بطاقة **NVIDIA Tesla T4 (15GB VRAM)** في Google Colab.
+- **التثبيت الذكي:** يتم استنساخ `https://github.com/fishaudio/fish-speech.git` وتثبيت الاعتماديات وتحميل الأوزان إلى `/content/fish-speech/checkpoints/fish-speech-1.5` مرة واحدة فقط لكل جلسة Colab.
+- **آلية العمل:** يستقبل **العينة الصوتية المرجعية** و**النص المرجعي المطابق لها** و**النص المراد نطقه** (ويُفضّل أن يكون مشكولاً للعربية الفصحى)، ثم يولّد ملف WAV ويعيده بنفس آلية `XTTS` و `Seed-VC`.

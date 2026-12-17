@@ -1094,6 +1094,130 @@ else:
 `;
 }
 
+/**
+ * Install Fish Speech 1.5 on Colab T4 (15GB VRAM) once per session.
+ * Skips cloning/installing/downloading if already present.
+ */
+export const INSTALL_FISH_SPEECH_ENGINE = `
+import os, sys, json, subprocess
+from pathlib import Path
+
+repo_dir = Path('/content/fish-speech')
+ckpt_dir = repo_dir / 'checkpoints' / 'fish-speech-1.5'
+
+try:
+    if not repo_dir.exists():
+        print(json.dumps({"progress": "استنساخ مستودع Fish Speech..."}, ensure_ascii=False), flush=True)
+        subprocess.run(['git', 'clone', '--depth', '1', 'https://github.com/fishaudio/fish-speech.git', str(repo_dir)], check=True)
+
+    try:
+        import fish_speech  # noqa: F401
+    except Exception:
+        print(json.dumps({"progress": "تثبيت اعتماديات Fish Speech 1.5..."}, ensure_ascii=False), flush=True)
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', '-e', str(repo_dir)], check=True)
+        subprocess.run([sys.executable, '-m', 'pip', 'install', '-q', 'huggingface_hub'], check=True)
+
+    if not ckpt_dir.exists() or not any(ckpt_dir.iterdir()):
+        print(json.dumps({"progress": "تحميل أوزان fishaudio/fish-speech-1.5 (مرة واحدة لكل جلسة)..."}, ensure_ascii=False), flush=True)
+        from huggingface_hub import snapshot_download
+        ckpt_dir.mkdir(parents=True, exist_ok=True)
+        snapshot_download(repo_id='fishaudio/fish-speech-1.5', local_dir=str(ckpt_dir), local_dir_use_symlinks=False)
+
+    print(json.dumps({"status": "fish_speech_ready", "checkpoint": str(ckpt_dir)}, ensure_ascii=False), flush=True)
+except Exception as e:
+    print(json.dumps({"status": "error", "error": str(e)}, ensure_ascii=False), flush=True)
+    raise
+`;
+
+export function buildFishSpeechScript(
+  modelName: string,
+  targetText: string,
+  refText: string,
+  refAudioOverride?: string,
+): string {
+  const safeModel = JSON.stringify(modelName);
+  const safeTarget = JSON.stringify(targetText);
+  const safeRefText = JSON.stringify(refText);
+  const safeRefOverride = refAudioOverride ? JSON.stringify(refAudioOverride) : 'None';
+  return `
+import os, sys, json, base64, subprocess, glob
+from pathlib import Path
+import soundfile as sf
+
+repo_dir = Path('/content/fish-speech')
+ckpt_dir = repo_dir / 'checkpoints' / 'fish-speech-1.5'
+work_dir = Path('/content/fish_work')
+work_dir.mkdir(parents=True, exist_ok=True)
+out_path = work_dir / 'fish_output.wav'
+
+if not ckpt_dir.exists():
+    print(json.dumps({"error": "Fish Speech 1.5 غير مثبت — شغّل التثبيت أولاً"}, ensure_ascii=False), flush=True)
+    raise RuntimeError("Fish Speech 1.5 not installed")
+
+ref_override = ${safeRefOverride}
+ref_audio = None
+if ref_override and Path(ref_override).exists():
+    ref_audio = Path(ref_override)
+else:
+    model_dir = Path('/content/rvc_models') / ${safeModel}
+    candidates = sorted(glob.glob(str(model_dir / 'slices' / '*.wav'))) or sorted(glob.glob(str(model_dir / '*.wav')))
+    if candidates:
+        ref_audio = Path(candidates[0])
+
+if not ref_audio or not ref_audio.exists():
+    print(json.dumps({"error": "لا توجد عينة صوتية مرجعية صالحة"}, ensure_ascii=False), flush=True)
+    raise RuntimeError("Missing reference audio")
+
+target_text = ${safeTarget}
+ref_text = ${safeRefText}
+
+print(json.dumps({"progress": "Fish Speech 1.5: استخراج بصمة الصوت المرجعي..."}, ensure_ascii=False), flush=True)
+subprocess.run([
+    sys.executable, str(repo_dir / 'fish_speech' / 'models' / 'vqgan' / 'inference.py'),
+    '-i', str(ref_audio),
+    '--checkpoint-path', str(ckpt_dir / 'firefly-gan-vq-fsq-8x1024-21hz-generator.pth'),
+    '--output-path', str(work_dir / 'fake.wav'),
+], cwd=str(repo_dir), check=True)
+
+print(json.dumps({"progress": "Fish Speech 1.5: توليد التمثيل الدلالي للنص على T4..."}, ensure_ascii=False), flush=True)
+cmd_t2s = [
+    sys.executable, str(repo_dir / 'fish_speech' / 'models' / 'text2semantic' / 'inference.py'),
+    '--text', target_text,
+    '--prompt-text', ref_text,
+    '--prompt-tokens', str(work_dir / 'fake.npy'),
+    '--checkpoint-path', str(ckpt_dir),
+    '--num-samples', '1',
+    '--half',
+    '--output-dir', str(work_dir),
+]
+subprocess.run(cmd_t2s, cwd=str(repo_dir), check=True)
+
+codes_file = sorted(work_dir.glob('codes_*.npy'))
+if not codes_file:
+    raise RuntimeError("Fish Speech failed to generate semantic codes")
+
+print(json.dumps({"progress": "Fish Speech 1.5: تحويل الرموز إلى ملف صوتي WAV..."}, ensure_ascii=False), flush=True)
+subprocess.run([
+    sys.executable, str(repo_dir / 'fish_speech' / 'models' / 'vqgan' / 'inference.py'),
+    '-i', str(codes_file[0]),
+    '--checkpoint-path', str(ckpt_dir / 'firefly-gan-vq-fsq-8x1024-21hz-generator.pth'),
+    '--output-path', str(out_path),
+], cwd=str(repo_dir), check=True)
+
+data, sr = sf.read(str(out_path))
+with open(out_path, 'rb') as f:
+    audio_b64 = base64.b64encode(f.read()).decode('utf-8')
+
+print(json.dumps({
+    "status": "inference_complete",
+    "engine": "fish-speech-1.5",
+    "sample_rate": int(sr),
+    "file_size_kb": round(os.path.getsize(out_path) / 1024, 1),
+    "audio_base64": audio_b64
+}, ensure_ascii=False), flush=True)
+`;
+}
+
 /** List all trained models on the Colab runtime */
 export const LIST_MODELS_SCRIPT = `
 import os, json

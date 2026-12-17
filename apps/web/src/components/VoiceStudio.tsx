@@ -3,7 +3,7 @@ import {
   Mic, Upload, Play, Download,
   Loader2, CheckCircle2, AlertTriangle,
   Music, Wand2, List, ChevronDown, ChevronUp,
-  HardDrive, FolderOpen, Trash2, ExternalLink, Square, Type
+  HardDrive, FolderOpen, Trash2, ExternalLink, Square, Type, Volume2
 } from 'lucide-react';
 
 // ─── API helpers ───────────────────────────────────────────────
@@ -596,7 +596,8 @@ const TTS_SUGGESTED_DUAS = [
   const [ttsVoice, setTtsVoice] = useState('ar-SA-HamedNeural');
   // 'xtts' = Arabic-clarity engine (Whisper/XTTS, native Arabic pronunciation)
   // 'seedvc' = legacy voice conversion (preserves source performance)
-  const [engine, setEngine] = useState<'xtts' | 'seedvc'>('xtts');
+  const [engine, setEngine] = useState<'xtts' | 'seedvc' | 'fish-speech'>('xtts');
+  const [fishRefText, setFishRefText] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
   const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | undefined>(undefined);
@@ -723,11 +724,12 @@ const TTS_SUGGESTED_DUAS = [
           lang,
           pitch,
           engine,
+          referenceText: fishRefText.trim(),
           jobId,
         }, undefined, undefined, ctrl.signal);
         setAudioB64(res.audioBase64);
         if (res.fallback) pushLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر «تثبيت المحرك العربي» في لوحة التحكم أعلاه (بجانب زر مكتبات RVC).`);
-        pushLog(`✅ تم إنشاء الصوت من النص وتحويله (${res.engineUsed === 'xtts' ? 'المحرك العربي XTTS — نطق عربي أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
+        pushLog(`✅ تم إنشاء الصوت من النص وتحويله (${res.engineUsed === 'fish-speech' ? 'Fish Speech 1.5' : res.engineUsed === 'xtts' ? 'المحرك العربي XTTS — نطق عربي أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
       } else {
         if (!file) {
           setLoading(false);
@@ -737,12 +739,15 @@ const TTS_SUGGESTED_DUAS = [
         const b64 = await fileToBase64(file);
         const res = await apiPost('/voice/infer', {
           modelName: selectedModel, inputBase64: b64,
-          inputFilename: file.name, pitch, engine, jobId,
+          inputFilename: file.name, pitch, engine,
+          referenceText: fishRefText.trim(),
+          targetText: ttsText.trim(),
+          jobId,
         }, undefined, undefined, ctrl.signal);
         setAudioB64(res.audioBase64);
         if (res.transcript) pushLog(`📝 النص المفرّغ (${res.detectedLanguage || ''}): ${res.transcript}`);
         if (res.fallback) pushLog(`⚠️ تعذر المحرك العربي${res.fallbackReason ? ` (${String(res.fallbackReason).slice(0, 160)})` : ''} — تم استخدام Seed-VC. ثبّت المحرك العربي من زر «تثبيت المحرك العربي» في لوحة التحكم أعلاه (بجانب زر مكتبات RVC).`);
-        pushLog(`✅ تم تحويل الصوت (${res.engineUsed === 'xtts-whisper' ? 'المحرك العربي — تفريغ ثم نطق أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
+        pushLog(`✅ تم تحويل الصوت (${res.engineUsed === 'fish-speech' ? 'Fish Speech 1.5' : res.engineUsed === 'xtts-whisper' ? 'المحرك العربي — تفريغ ثم نطق أصيل' : 'Seed-VC'})! الحجم: ${res.fileSizeKb} KB`);
       }
     } catch (e: any) {
       if (e?.name === 'AbortError') {
@@ -825,7 +830,7 @@ const TTS_SUGGESTED_DUAS = [
       {/* Conversion engine: Arabic-clarity (XTTS/Whisper) vs Seed-VC */}
       <div>
         <label className="block text-xs text-slate-400 mb-2">محرك التحويل</label>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
           <button
             type="button"
             onClick={() => { setEngine('xtts'); setError(null); }}
@@ -835,7 +840,7 @@ const TTS_SUGGESTED_DUAS = [
                 : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
             }`}
           >
-            <CheckCircle2 className="w-4 h-4" />
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
             عربي واضح (XTTS) — نطق أصيل
           </button>
           <button
@@ -847,15 +852,56 @@ const TTS_SUGGESTED_DUAS = [
                 : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
             }`}
           >
-            <Wand2 className="w-4 h-4" />
+            <Wand2 className="w-4 h-4 shrink-0" />
             Seed-VC — يحافظ على أداء الصوت
+          </button>
+          <button
+            type="button"
+            onClick={() => { setEngine('fish-speech'); setError(null); }}
+            className={`flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl text-sm font-medium border transition-all cursor-pointer ${
+              engine === 'fish-speech'
+                ? 'bg-cyan-600/20 border-cyan-500 text-cyan-300'
+                : 'bg-slate-800/60 border-slate-700 text-slate-400 hover:text-white'
+            }`}
+          >
+            <Volume2 className="w-4 h-4 shrink-0" />
+            Fish Speech 1.5 — جودة عالية للعربية الفصحى واستنساخ أدق
           </button>
         </div>
         <p className="text-[11px] text-slate-500 mt-1.5 leading-relaxed">
           {engine === 'xtts'
             ? 'المحرك العربي: يُفرَّغ الكلام (Whisper) ثم يُنطق من جديد بصوت النموذج (XTTS) — وضوح عربي كامل، لكن دون أدائك الصوتي الأصلي. في وضع النص يُولّد الكلام مباشرةً بصوت النموذج.'
-            : 'Seed-VC: يحوّل نبرة صوتك مع الحفاظ على أدائك وانفعالك، لكن النطق العربي قد يبدو مكسّراً (أكثر ملاءمة للإنجليزية).'}
+            : engine === 'fish-speech'
+              ? 'Fish Speech 1.5: محرك استنساخ ونطق عالي الجودة متوافق مع T4 (15GB VRAM) — يتطلب النص المرجعي المطابق للعينة الصوتية والنص المطلوب تحويله.'
+              : 'Seed-VC: يحوّل نبرة صوتك مع الحفاظ على أدائك وانفعالك، لكن النطق العربي قد يبدو مكسّراً (أكثر ملاءمة للإنجليزية).'}
         </p>
+        {engine === 'fish-speech' && (
+          <div className="mt-3 space-y-3 bg-slate-800/50 border border-cyan-500/30 rounded-xl p-3.5">
+            <div>
+              <label className="block text-xs text-cyan-300 mb-1">النص المرجعي (ما يُقال في العينة الصوتية المرفوعة)</label>
+              <textarea
+                rows={2}
+                value={fishRefText}
+                onChange={e => setFishRefText(e.target.value)}
+                placeholder="اكتب هنا النص المطابق تماماً لما يُقال في العينة الصوتية المرجعية..."
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-cyan-300 mb-1">النص المطلوب تحويله</label>
+              <textarea
+                rows={3}
+                value={ttsText}
+                onChange={e => setTtsText(e.target.value)}
+                placeholder="اكتب النص المراد نطقه بصوت النموذج..."
+                className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+              />
+              <p className="text-[11px] text-amber-300/90 mt-1">
+                💡 تنبيه: يُفضّل وضع النص مشكولاً (بالتشكيل) للحصول على أفضل نطق عربي فصيح مع Fish Speech 1.5.
+              </p>
+            </div>
+          </div>
+        )}
         {engine === 'xtts' && (
           <p className="text-[11px] text-slate-500 mt-2 leading-relaxed">
             💡 يُثبّت المحرك العربي من زر «تثبيت المحرك العربي» في لوحة التحكم أعلى الصفحة، بجانب زر «تثبيت مكتبات RVC على T4» — مرة واحدة لكل جلسة Colab.

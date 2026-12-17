@@ -8,6 +8,8 @@ import { ensureSession } from '../routes/auth';
 import {
   INSTALL_RVC_DEPS,
   INSTALL_ARABIC_ENGINE,
+  INSTALL_FISH_SPEECH_ENGINE,
+  buildFishSpeechScript,
   LIST_MODELS_SCRIPT,
   buildPreprocessScript,
   buildTrainScript,
@@ -402,6 +404,29 @@ voiceRouter.post('/setup', ensureSession, async (req: Request, res: Response) =>
 });
 
 /**
+ * POST /api/voice/setup-fish-speech
+ * Install Fish Speech 1.5 (fishaudio/fish-speech-1.5) once per Colab session.
+ */
+voiceRouter.post('/setup-fish-speech', ensureSession, async (req: Request, res: Response) => {
+  try {
+    const { executor, kernelId } = await getJupyterExecutor(req);
+    const result = await executor.executeCode(kernelId, INSTALL_FISH_SPEECH_ENGINE, undefined, 900000);
+    const parsed = extractJson(result.stdout);
+
+    res.json({
+      success: result.status === 'ok' && parsed?.status === 'fish_speech_ready',
+      message: result.status === 'ok' && parsed?.status === 'fish_speech_ready'
+        ? 'تم تثبيت محرك Fish Speech 1.5 بنجاح'
+        : 'فشل تثبيت محرك Fish Speech 1.5',
+      details: parsed,
+      stderr: result.stderr,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+/**
  * POST /api/voice/setup-arabic
  * Install the Arabic-clarity engine (XTTS-v2 + Whisper) once per Colab session.
  */
@@ -632,7 +657,7 @@ voiceRouter.get('/job-logs', ensureSession, (req: Request, res: Response) => {
  */
 voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) => {
   try {
-    const { modelName, inputBase64, inputFilename = 'input.wav', pitch = 0, engine = 'xtts', jobId } = req.body;
+    const { modelName, inputBase64, inputFilename = 'input.wav', pitch = 0, engine = 'xtts', referenceText = '', targetText = '', jobId } = req.body;
     const jobIdStr: string | undefined = typeof jobId === 'string' && jobId ? jobId : undefined;
     registerJob(jobIdStr, 'بدء التحويل في بيئة Colab…');
     if (!modelName || !inputBase64) {
@@ -666,6 +691,30 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
         error: 'INFER_UPLOAD_FAILED',
         message: writeRes.error || 'فشل رفع ملف الصوت إلى بيئة Colab',
       });
+    }
+
+    // 1b. Fish Speech 1.5 engine (reference audio + reference text + target text)
+    if (engine === 'fish-speech') {
+      await executor.executeCode(kernelId, INSTALL_FISH_SPEECH_ENGINE, makeJobLogger(jobIdStr), 900000);
+      const fishScript = buildFishSpeechScript(
+        modelName,
+        String(targetText || '').trim(),
+        String(referenceText || '').trim(),
+        `/content/rvc_input/${safeInputName}`,
+      );
+      const fishResult = await executor.executeCode(kernelId, fishScript, makeJobLogger(jobIdStr), 900000);
+      const fishParsed = extractJson(fishResult.stdout);
+      if (fishParsed?.audio_base64 && !fishParsed.error && fishResult.status === 'ok') {
+        return res.json({
+          success: true,
+          audioBase64: fishParsed.audio_base64,
+          sampleRate: fishParsed.sample_rate,
+          fileSizeKb: fishParsed.file_size_kb,
+          engineUsed: 'fish-speech',
+          fallback: false,
+        });
+      }
+      return res.status(500).json({ error: fishParsed?.error || fishResult.stderr || 'فشل توليد الصوت عبر Fish Speech 1.5' });
     }
 
     // 2. Arabic-clarity engine (default): Whisper transcription -> XTTS re-synthesis
@@ -760,7 +809,7 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
  */
 voiceRouter.post('/tts-infer', ensureSession, async (req: Request, res: Response) => {
   try {
-    const { modelName, text, voice = 'ar-SA-HamedNeural', lang = 'ar', pitch = 0, engine = 'xtts', jobId } = req.body;
+    const { modelName, text, voice = 'ar-SA-HamedNeural', lang = 'ar', pitch = 0, engine = 'xtts', referenceText = '', jobId } = req.body;
     const jobIdStr: string | undefined = typeof jobId === 'string' && jobId ? jobId : undefined;
     registerJob(jobIdStr, 'بدء تحويل النص إلى صوت في بيئة Colab…');
     if (!modelName || !text || !String(text).trim()) {
@@ -779,6 +828,29 @@ voiceRouter.post('/tts-infer', ensureSession, async (req: Request, res: Response
         error: 'MODEL_NOT_FOUND',
         message: `لم يتم العثور على النموذج "${cleanModelName}" في Colab أو Google Drive`,
       });
+    }
+
+    // 0. Fish Speech 1.5 engine
+    if (engine === 'fish-speech') {
+      await executor.executeCode(kernelId, INSTALL_FISH_SPEECH_ENGINE, makeJobLogger(jobIdStr), 900000);
+      const fishScript = buildFishSpeechScript(
+        modelName,
+        text,
+        String(referenceText || '').trim(),
+      );
+      const fishResult = await executor.executeCode(kernelId, fishScript, makeJobLogger(jobIdStr), 900000);
+      const fishParsed = extractJson(fishResult.stdout);
+      if (fishParsed?.audio_base64 && !fishParsed.error && fishResult.status === 'ok') {
+        return res.json({
+          success: true,
+          audioBase64: fishParsed.audio_base64,
+          sampleRate: fishParsed.sample_rate,
+          fileSizeKb: fishParsed.file_size_kb,
+          engineUsed: 'fish-speech',
+          fallback: false,
+        });
+      }
+      return res.status(500).json({ error: fishParsed?.error || fishResult.stderr || 'فشل توليد الصوت عبر Fish Speech 1.5' });
     }
 
     // 1. Arabic-clarity engine (default): XTTS-v2 synthesizes the text DIRECTLY

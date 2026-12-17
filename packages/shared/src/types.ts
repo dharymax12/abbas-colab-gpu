@@ -74,6 +74,8 @@ export interface GPUVerificationResult {
   verified: boolean;
 }
 
+export type VoiceEngine = 'xtts' | 'seedvc' | 'fish-speech';
+
 export interface ExecutionLog {
   type: 'stdout' | 'stderr' | 'error' | 'status' | 'result';
   text: string;
