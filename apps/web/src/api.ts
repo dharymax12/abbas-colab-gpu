@@ -132,6 +132,23 @@ export async function setupVoiceEnvironment(runtimeName?: string): Promise<{ suc
   return res.json();
 }
 
+/** Install Fish Speech 1.5 once per Colab session. */
+export async function setupFishSpeechEngine(runtimeName?: string): Promise<{ success: boolean; message: string; details?: any; stderr?: string }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (runtimeName) headers['X-Colab-Runtime-Name'] = runtimeName;
+  const res = await fetch(`${API_BASE}/voice/setup-fish-speech`, {
+    method: 'POST',
+    credentials: 'include',
+    headers,
+    body: JSON.stringify({ runtimeName }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.message || err.error || 'فشل تثبيت محرك Fish Speech 1.5');
+  }
+  return res.json();
+}
+
 /** Install the Arabic-clarity engine (XTTS-v2 + Whisper) once per Colab session. */
 export async function setupArabicEngine(runtimeName?: string): Promise<{ success: boolean; message: string; details?: any; errorTail?: string; stdout?: string; stderr?: string }> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };

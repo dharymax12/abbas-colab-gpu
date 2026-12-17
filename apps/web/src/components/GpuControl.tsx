@@ -1,5 +1,5 @@
 import React from 'react';
-import { Play, RefreshCw, Trash2, AlertTriangle, Loader2, Rocket, WandSparkles, Settings, Lock, Languages } from 'lucide-react';
+import { Play, RefreshCw, Trash2, AlertTriangle, Loader2, Rocket, WandSparkles, Settings, Lock, Languages, Volume2 } from 'lucide-react';
 
 interface GpuControlProps {
   authenticated: boolean;
@@ -17,6 +17,8 @@ interface GpuControlProps {
   isInstallingLibraries: boolean;
   onInstallArabicEngine?: () => void;
   isInstallingArabicEngine?: boolean;
+  onInstallFishSpeechEngine?: () => void;
+  isInstallingFishSpeechEngine?: boolean;
   creationProgress?: string;
 }
 
@@ -36,6 +38,8 @@ export const GpuControl: React.FC<GpuControlProps> = ({
   isInstallingLibraries,
   onInstallArabicEngine,
   isInstallingArabicEngine,
+  onInstallFishSpeechEngine,
+  isInstallingFishSpeechEngine,
   creationProgress,
 }) => {
   return (
@@ -120,6 +124,17 @@ export const GpuControl: React.FC<GpuControlProps> = ({
         >
           {isInstallingArabicEngine ? <Loader2 className="w-4 h-4 animate-spin" /> : !activeRuntime ? <Lock className="w-4 h-4" /> : <Languages className="w-4 h-4" />}
           <span>{isInstallingArabicEngine ? 'جاري تثبيت المحرك العربي…' : 'تثبيت المحرك العربي (مرة واحدة لكل جلسة Colab)'}</span>
+        </button>
+
+        {/* Fish Speech 1.5 engine — installed once per Colab session */}
+        <button
+          onClick={onInstallFishSpeechEngine}
+          disabled={!authenticated || !hasColabScope || !activeRuntime || isInstallingFishSpeechEngine || !onInstallFishSpeechEngine}
+          className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium px-4 py-2.5 rounded-xl text-sm transition-all border border-slate-700 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          title={activeRuntime ? 'تثبيت Fish Speech 1.5 على T4 — مرة واحدة لكل جلسة Colab' : 'خصّص بيئة T4 أولاً — التثبيت يتم داخل البيئة النشطة'}
+        >
+          {isInstallingFishSpeechEngine ? <Loader2 className="w-4 h-4 animate-spin" /> : !activeRuntime ? <Lock className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          <span>{isInstallingFishSpeechEngine ? 'جاري تثبيت Fish Speech 1.5…' : 'تثبيت Fish Speech 1.5 (مرة واحدة لكل جلسة Colab)'}</span>
         </button>
 
         {/* Delete remains available to end the active runtime */}

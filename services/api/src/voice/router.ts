@@ -695,7 +695,13 @@ voiceRouter.post('/infer', ensureSession, async (req: Request, res: Response) =>
 
     // 1b. Fish Speech 1.5 engine (reference audio + reference text + target text)
     if (engine === 'fish-speech') {
-      await executor.executeCode(kernelId, INSTALL_FISH_SPEECH_ENGINE, makeJobLogger(jobIdStr), 900000);
+      const installRes = await executor.executeCode(kernelId, INSTALL_FISH_SPEECH_ENGINE, makeJobLogger(jobIdStr), 900000);
+      const installParsed = extractJson(installRes.stdout);
+      if (installRes.status !== 'ok' || installParsed?.status !== 'fish_speech_ready') {
+        return res.status(500).json({
+          error: installParsed?.error || installRes.stderr || 'فشل تثبيت Fish Speech 1.5 على بيئة Colab',
+        });
+      }
       const fishScript = buildFishSpeechScript(
         modelName,
         String(targetText || '').trim(),
@@ -832,7 +838,13 @@ voiceRouter.post('/tts-infer', ensureSession, async (req: Request, res: Response
 
     // 0. Fish Speech 1.5 engine
     if (engine === 'fish-speech') {
-      await executor.executeCode(kernelId, INSTALL_FISH_SPEECH_ENGINE, makeJobLogger(jobIdStr), 900000);
+      const installRes = await executor.executeCode(kernelId, INSTALL_FISH_SPEECH_ENGINE, makeJobLogger(jobIdStr), 900000);
+      const installParsed = extractJson(installRes.stdout);
+      if (installRes.status !== 'ok' || installParsed?.status !== 'fish_speech_ready') {
+        return res.status(500).json({
+          error: installParsed?.error || installRes.stderr || 'فشل تثبيت Fish Speech 1.5 على بيئة Colab',
+        });
+      }
       const fishScript = buildFishSpeechScript(
         modelName,
         text,

@@ -16,6 +16,7 @@ import {
   deleteRuntime,
   setupVoiceEnvironment,
   setupArabicEngine,
+  setupFishSpeechEngine,
 } from './api';
 import { Header } from './components/Header';
 import { StatusCards } from './components/StatusCards';
@@ -52,6 +53,7 @@ export const App: React.FC = () => {
   const [isDeleting, setIsDeleting] = useState(false);
   const [isInstallingLibraries, setIsInstallingLibraries] = useState(false);
   const [isInstallingArabic, setIsInstallingArabic] = useState(false);
+  const [isInstallingFishSpeech, setIsInstallingFishSpeech] = useState(false);
   const [librariesInstalled, setLibrariesInstalled] = useState(false);
   const [arabicEngineInstalled, setArabicEngineInstalled] = useState(false);
 
@@ -310,6 +312,27 @@ export const App: React.FC = () => {
     }
   };
 
+  const handleInstallFishSpeech = async () => {
+    if (!activeRuntime?.name || isInstallingFishSpeech) return;
+    try {
+      setIsInstallingFishSpeech(true);
+      setError(null);
+      appendLog('📥 جاري تثبيت Fish Speech 1.5 على T4… أول تثبيت قد يستغرق عدة دقائق (استنساخ + تحميل الأوزان)');
+      const res = await setupFishSpeechEngine(activeRuntime.name);
+      if (res.success) {
+        appendLog('✅ محرك Fish Speech 1.5 جاهز للاستخدام');
+      } else {
+        const tail = (res.stderr || res.details?.error || '').trim().slice(-900);
+        appendLog(`⚠️ فشل تثبيت Fish Speech 1.5${tail ? `\nسبب الفشل: ${tail}` : ''}`);
+      }
+    } catch (e: any) {
+      setError(e.message);
+      appendLog(`❌ فشل تثبيت Fish Speech 1.5: ${e.message}`);
+    } finally {
+      setIsInstallingFishSpeech(false);
+    }
+  };
+
   // Handle Delete Runtime
   const handleDeleteRuntime = async () => {
     if (!activeRuntime?.name) return;
@@ -391,6 +414,8 @@ export const App: React.FC = () => {
           isInstallingLibraries={isInstallingLibraries}
           onInstallArabicEngine={handleInstallArabicEngine}
           isInstallingArabicEngine={isInstallingArabic}
+          onInstallFishSpeechEngine={handleInstallFishSpeech}
+          isInstallingFishSpeechEngine={isInstallingFishSpeech}
           creationProgress={creationProgress}
         />
 
