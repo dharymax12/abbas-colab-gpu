@@ -193,6 +193,10 @@ export const SetupWizard: React.FC<SetupWizardProps> = ({
             <div className="setup-modal-icon"><Loader2 className="w-7 h-7 animate-spin" /></div>
             <h2>جاري تجهيز بيئة العمل</h2>
             <p className="setup-current-step">{step}</p>
+            <div className="bg-amber-500/10 border border-amber-500/30 rounded-xl p-3 text-xs text-amber-300 leading-relaxed text-center space-y-1">
+              <p className="font-semibold">⏳ عملية التثبيت (تنزيل المكتبات والنماذج الثقيلة) قد تستغرق عدة دقائق في الخلفية.</p>
+              <p className="text-slate-300">يرجى الانتظار وعدم إغلاق الصفحة حتى يكتمل الإعداد وتصبح البيئة جاهزة.</p>
+            </div>
             <div className="setup-progress-track">
               <div className="setup-progress-fill" style={{ width: `${progress}%` }} />
             </div>
